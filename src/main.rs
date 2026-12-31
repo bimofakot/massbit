@@ -15,21 +15,29 @@ fn main() {
         return;
     };
 
-    let mut total = 0;
+    let drives = [PathBuf::from("C:\\"), PathBuf::from("D:\\")];
+    let mut safe = 0;
+    let mut careful = 0;
     let mut failed = 0;
-    for t in scan::known_targets(&PathBuf::from(local), &PathBuf::from(windows)) {
+    let targets = scan::known_targets(&PathBuf::from(local), &PathBuf::from(windows), &drives);
+    for t in targets {
         let result = scan::measure(&t);
-        total += result.bytes;
+        match t.level {
+            scan::Level::Aman => safe += result.bytes,
+            scan::Level::HatiHati => careful += result.bytes,
+        }
         failed += result.failed;
         println!(
-            "{:>10}  {} ({} file)\n            {}",
+            "{:>10}  [{}] {} ({} file)\n            {}",
             scan::human(result.bytes),
+            t.level.label(),
             t.name,
             result.files,
             t.path.display()
         );
     }
-    println!("\nTotal ditemukan: {}", scan::human(total));
+    println!("\nAman dibersihkan : {}", scan::human(safe));
+    println!("Perlu dicek dulu : {}", scan::human(careful));
     if failed > 0 {
         println!("{failed} item tidak bisa dibaca. Sebagian butuh hak Administrator.");
     }

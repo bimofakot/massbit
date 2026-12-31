@@ -12,7 +12,23 @@ pub struct Total {
     pub failed: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Level {
+    Aman,
+    HatiHati,
+}
+
+impl Level {
+    pub fn label(self) -> &'static str {
+        match self {
+            Level::Aman => "Aman",
+            Level::HatiHati => "Hati-hati",
+        }
+    }
+}
+
 pub struct Target {
+    pub level: Level,
     pub name: String,
     pub path: PathBuf,
     /// Jika diisi, hanya file berawalan ini (tanpa masuk ke subfolder).
@@ -21,6 +37,7 @@ pub struct Target {
 
 fn target(name: impl Into<String>, path: PathBuf) -> Target {
     Target {
+        level: Level::Aman,
         name: name.into(),
         path,
         prefix: None,
@@ -39,11 +56,16 @@ fn subdirs(path: &Path) -> Vec<PathBuf> {
 }
 
 /// Daftar lokasi berdasarkan folder AppData\Local dan folder Windows.
-pub fn known_targets(local: &Path, windows: &Path) -> Vec<Target> {
+pub fn known_targets(local: &Path, windows: &Path, drives: &[PathBuf]) -> Vec<Target> {
     let mut list = vec![
         target("File sementara pengguna", local.join("Temp")),
         target("File sementara Windows", windows.join("Temp")),
+        target(
+            "Sisa unduhan Windows Update",
+            windows.join("SoftwareDistribution/Download"),
+        ),
         Target {
+            level: Level::Aman,
             name: "Cache gambar mini".into(),
             path: local.join("Microsoft/Windows/Explorer"),
             prefix: Some("thumbcache_"),
@@ -63,6 +85,13 @@ pub fn known_targets(local: &Path, windows: &Path) -> Vec<Target> {
     }
     for profile in subdirs(&local.join("Mozilla/Firefox/Profiles")) {
         list.push(target("Cache Firefox", profile.join("cache2")));
+    }
+    for drive in drives {
+        let name = format!("Recycle Bin {}", drive.display());
+        list.push(Target {
+            level: Level::HatiHati,
+            ..target(name, drive.join("$Recycle.Bin"))
+        });
     }
     list.retain(|t| t.path.exists());
     list
@@ -147,6 +176,19 @@ mod tests {
         assert_eq!(measure(&t).bytes, 15);
         t.prefix = Some("thumbcache_");
         assert_eq!(measure(&t).bytes, 10);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recycle_bin_ditandai_hati_hati() {
+        let root = std::env::temp_dir().join(format!("massbit-bin-{}", std::process::id()));
+        fs::create_dir_all(root.join("$Recycle.Bin")).unwrap();
+        let none = root.join("tidak-ada");
+
+        let list = known_targets(&none, &none, std::slice::from_ref(&root));
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].level, Level::HatiHati);
 
         fs::remove_dir_all(root).unwrap();
     }
