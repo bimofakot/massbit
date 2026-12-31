@@ -1,23 +1,36 @@
 //! Massbit: pembersih sampah penyimpanan untuk Windows.
 
-/// Teks yang tampil saat aplikasi dijalankan.
-fn banner() -> String {
-    format!(
-        "Massbit v{} oleh massbimdev\nMasih tahap awal: belum memindai atau menghapus apa pun.",
-        env!("CARGO_PKG_VERSION")
-    )
-}
+mod scan;
+
+use std::env;
+use std::path::PathBuf;
 
 fn main() {
-    println!("{}", banner());
-}
+    println!("Massbit v{} oleh massbimdev", env!("CARGO_PKG_VERSION"));
+    println!("Memindai saja, tidak ada yang dihapus.\n");
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+    let (Some(local), Some(windows)) = (env::var_os("LOCALAPPDATA"), env::var_os("SystemRoot"))
+    else {
+        println!("Folder Windows tidak ditemukan. Jalankan di Windows 10 atau 11.");
+        return;
+    };
 
-    #[test]
-    fn banner_memuat_versi() {
-        assert!(banner().contains(env!("CARGO_PKG_VERSION")));
+    let mut total = 0;
+    let mut failed = 0;
+    for t in scan::known_targets(&PathBuf::from(local), &PathBuf::from(windows)) {
+        let result = scan::measure(&t);
+        total += result.bytes;
+        failed += result.failed;
+        println!(
+            "{:>10}  {} ({} file)\n            {}",
+            scan::human(result.bytes),
+            t.name,
+            result.files,
+            t.path.display()
+        );
+    }
+    println!("\nTotal ditemukan: {}", scan::human(total));
+    if failed > 0 {
+        println!("{failed} item tidak bisa dibaca. Sebagian butuh hak Administrator.");
     }
 }

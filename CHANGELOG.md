@@ -6,3 +6,4 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/), ve
 
 ### Added
 - Kerangka proyek Rust, dokumen dasar, dan pemeriksaan otomatis.
+- Pemindaian file sementara, cache browser, dan cache gambar mini (hanya membaca).
