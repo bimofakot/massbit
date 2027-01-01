@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -37,6 +37,14 @@ const GROUPS: [&str; 6] = [
     "Recycle Bin",
 ];
 const TABS: [&str; 4] = ["Bersihkan", "Karantina", "Laporan", "File besar"];
+const LOGO: [&str; 5] = [
+    "█▄ ▄█  ▄▀▄  ▄▀▀  ▄▀▀  ██▄  █  ▀█▀",
+    "█ ▀ █  █▀█  ▀▀▄  ▀▀▄  █▄█  █   █ ",
+    "▀   ▀  ▀ ▀  ▀▀   ▀▀   ▀▀   ▀   ▀ ",
+    "",
+    "◆ massbimdev ◆",
+];
+const SPLASH: Duration = Duration::from_millis(1500);
 const SPINNER: [&str; 4] = ["◐", "◓", "◑", "◒"];
 
 struct Item {
@@ -80,6 +88,12 @@ pub struct App {
     page: usize,
     pages: pages::Pages,
     query: String,
+    technician: String,
+    customer: String,
+    /// Nama yang sedang diketik: 't' teknisi, 'k' konsumen.
+    naming: Option<char>,
+    born: Option<Instant>,
+    still: bool,
     searching: bool,
     tab_areas: [Rect; 4],
     group_area: Rect,
@@ -134,7 +148,10 @@ impl App {
     /// Aplikasi baru yang langsung mulai memindai.
     pub fn start() -> (Self, Sender<Message>, Receiver<Message>) {
         let (sender, receiver) = mpsc::channel();
-        let mut app = Self::default();
+        let mut app = Self {
+            born: Some(Instant::now()),
+            ..Default::default()
+        };
         app.group.select(Some(0));
         app.table.select(Some(0));
         app.start_scan(&sender);
@@ -208,6 +225,8 @@ impl App {
             .collect();
         self.begin(tr("Membersihkan..."));
         let sender = sender.clone();
+        let technician = self.technician.clone();
+        let customer = self.customer.clone();
         thread::spawn(move || {
             let free_before = report::free_space();
             let rows = targets
@@ -218,8 +237,8 @@ impl App {
                 })
                 .collect();
             let report = Report {
-                technician: String::new(),
-                customer: String::new(),
+                technician,
+                customer,
                 rows,
                 free_before,
                 free_after: report::free_space(),
@@ -293,6 +312,26 @@ impl App {
     }
 
     pub fn key(&mut self, key: KeyEvent, sender: &Sender<Message>) {
+        if self.splash().is_some() {
+            self.born = None;
+            return;
+        }
+        if let Some(who) = self.naming {
+            let name = if who == 't' {
+                &mut self.technician
+            } else {
+                &mut self.customer
+            };
+            match key.code {
+                KeyCode::Enter | KeyCode::Esc => self.naming = None,
+                KeyCode::Backspace => {
+                    name.pop();
+                }
+                KeyCode::Char(c) if name.chars().count() < 40 => name.push(c),
+                _ => {}
+            }
+            return;
+        }
         if let Some((action, mut typed)) = self.confirm.take() {
             match key.code {
                 KeyCode::Esc => return,
@@ -331,6 +370,14 @@ impl App {
                 return;
             }
             KeyCode::Char('l') => return lang::toggle(),
+            KeyCode::Char('m') => {
+                self.still = !self.still;
+                return;
+            }
+            KeyCode::Char(c @ ('t' | 'k')) if self.page == 2 => {
+                self.naming = Some(c);
+                return;
+            }
             KeyCode::Char('/') => {
                 self.searching = true;
                 return;
@@ -400,9 +447,40 @@ impl App {
         }
     }
 
+    /// Lama pembuka berjalan, jika masih tampil.
+    fn splash(&self) -> Option<Duration> {
+        self.born
+            .map(|b| b.elapsed())
+            .filter(|t| *t < SPLASH && !self.still)
+    }
+
+    fn draw_splash(frame: &mut Frame, elapsed: Duration) {
+        let area = frame.area();
+        // Logo terbuka dari kiri ke kanan.
+        let shown = (elapsed.as_millis() / 20) as usize;
+        let lines: Vec<Line> = LOGO
+            .iter()
+            .map(|l| {
+                let part: String = l.chars().take(shown).collect();
+                let pad = l.chars().count().saturating_sub(shown);
+                Line::from(format!("{part}{}", " ".repeat(pad))).centered()
+            })
+            .collect();
+        let [_, middle, _] = Layout::vertical([
+            Constraint::Fill(1),
+            Constraint::Length(5),
+            Constraint::Fill(1),
+        ])
+        .areas(area);
+        frame.render_widget(Paragraph::new(lines).style(Style::new().fg(PINK)), middle);
+    }
+
     pub fn draw(&mut self, frame: &mut Frame) {
         let base = Style::new().bg(BACK).fg(Color::White);
         frame.render_widget(Block::new().style(base), frame.area());
+        if let Some(elapsed) = self.splash() {
+            return Self::draw_splash(frame, elapsed);
+        }
         let [top, middle, detail, bottom] = Layout::vertical([
             Constraint::Length(2),
             Constraint::Min(6),
@@ -415,7 +493,7 @@ impl App {
         self.group_area = left;
         self.table_area = right;
 
-        let spin = if self.busy {
+        let spin = if self.busy && !self.still {
             SPINNER[self.tick % SPINNER.len()]
         } else {
             "◆"
@@ -513,6 +591,22 @@ impl App {
             human(self.selected_bytes()),
             self.status
         );
+        let mut text = text;
+        if self.busy && !self.still {
+            // Titik radar yang bergerak bolak-balik.
+            let step = self.tick % 20;
+            let at = step.min(20 - step);
+            text.push_str(&format!("  {}●{}", "·".repeat(at), "·".repeat(10 - at)));
+        }
+        if self.page == 2 {
+            text = format!(
+                "{}: {}   {}: {}",
+                tr("[T] Teknisi"),
+                self.technician,
+                tr("[K] Konsumen"),
+                self.customer
+            );
+        }
         frame.render_widget(Paragraph::new(text), status);
         let labels = match self.page {
             0 => ["[P] Pindai", "[B] Bersihkan"],

@@ -5,6 +5,32 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static ENGLISH: AtomicBool = AtomicBool::new(false);
 
 const TABLE: &[(&str, &str)] = &[
+    ("Komputer", "Computer"),
+    ("Teknisi", "Technician"),
+    ("Konsumen", "Customer"),
+    (
+        "Disk C: hampir penuh. Pertimbangkan SSD yang lebih besar.",
+        "Drive C: is almost full. Consider a larger SSD.",
+    ),
+    (
+        "RAM kecil. Menambah RAM bisa membuat komputer lebih lancar.",
+        "Low RAM. Adding memory can make this computer smoother.",
+    ),
+    ("Laporan Bersih-Bersih", "Cleanup Report"),
+    ("ruang dibersihkan", "space cleared"),
+    ("Sisa ruang C: sebelum", "Free space on C: before"),
+    ("Sisa ruang C: sesudah", "Free space on C: after"),
+    ("File dihapus", "Files deleted"),
+    ("Masih di karantina", "Still in quarantine"),
+    ("Lihat rincian", "Show details"),
+    ("File", "Files"),
+    ("Dilewati", "Skipped"),
+    (
+        "File dilewati biasanya sedang dipakai, masih baru, atau butuh Administrator.",
+        "Skipped files are usually in use, too new, or need Administrator.",
+    ),
+    ("[T] Teknisi", "[T] Technician"),
+    ("[K] Konsumen", "[K] Customer"),
     ("Bersihkan", "Clean"),
     ("Karantina", "Quarantine"),
     ("Laporan", "Reports"),
