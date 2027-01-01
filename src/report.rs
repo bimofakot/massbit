@@ -21,6 +21,16 @@ fn escape(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// Folder laporan: sebelah .exe, lalu Documents.
+pub fn folders() -> Vec<PathBuf> {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("Laporan")));
+    let documents =
+        std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Documents/Massbit/Laporan"));
+    [beside, documents].into_iter().flatten().collect()
+}
+
 impl Report {
     pub fn html(&self, time: &str) -> String {
         let total: u64 = self.rows.iter().map(|r| r.2).sum();
@@ -65,12 +75,7 @@ table{{width:100%;border-collapse:collapse}}td,th{{border-bottom:1px solid #ddd;
     pub fn save(&self) -> io::Result<PathBuf> {
         let (time, stamp) = now();
         let name = format!("massbit_{stamp}.html");
-        let beside = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join("Laporan")));
-        let documents = std::env::var_os("USERPROFILE")
-            .map(|h| PathBuf::from(h).join("Documents/Massbit/Laporan"));
-        for dir in [beside, documents].into_iter().flatten() {
+        for dir in folders() {
             let path = dir.join(&name);
             if fs::create_dir_all(&dir).is_ok() && fs::write(&path, self.html(&time)).is_ok() {
                 return Ok(path);

@@ -1,8 +1,11 @@
 //! Tampilan terminal interaktif.
 
+mod pages;
+
 use std::env;
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
@@ -18,9 +21,9 @@ use ratatui::text::Line;
 use ratatui::widgets::{Block, Clear, List, ListState, Paragraph, Row, Table, TableState, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
-use crate::clean;
 use crate::report::{self, Report};
 use crate::scan::{self, human, Level, Target, Total};
+use crate::{clean, full};
 
 const PINK: Color = Color::Rgb(0xFF, 0x4F, 0xA3);
 const BACK: Color = Color::Rgb(0x0F, 0x11, 0x17);
@@ -32,6 +35,7 @@ const GROUPS: [&str; 6] = [
     "Developer",
     "Recycle Bin",
 ];
+const TABS: [&str; 4] = ["Bersihkan", "Karantina", "Laporan", "File besar"];
 const SPINNER: [&str; 4] = ["◐", "◓", "◑", "◒"];
 
 struct Item {
@@ -44,6 +48,22 @@ pub enum Message {
     Found(Target, Total),
     Scanned,
     Cleaned(String),
+    Listed(Vec<pages::Entry>),
+}
+
+enum Action {
+    Clean,
+    Purge(PathBuf),
+    Quarantine(PathBuf),
+}
+
+impl Action {
+    fn word(&self) -> &'static str {
+        match self {
+            Action::Clean => "YA",
+            _ => "HAPUS",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -55,11 +75,15 @@ pub struct App {
     pub tick: usize,
     status: String,
     /// Teks yang sedang diketik di jendela konfirmasi.
-    confirm: Option<String>,
+    confirm: Option<(Action, String)>,
+    page: usize,
+    pages: pages::Pages,
+    query: String,
+    searching: bool,
+    tab_areas: [Rect; 4],
     group_area: Rect,
     table_area: Rect,
-    scan_button: Rect,
-    clean_button: Rect,
+    buttons: [Rect; 2],
     pub quit: bool,
 }
 
@@ -95,6 +119,9 @@ fn scan_all(sender: &Sender<Message>) {
             targets.extend(scan::dev_targets(&local, &PathBuf::from(home)));
         }
         for target in targets {
+            if full::CANCEL.load(Ordering::Relaxed) {
+                break;
+            }
             let total = scan::measure(&target);
             let _ = sender.send(Message::Found(target, total));
         }
@@ -117,6 +144,10 @@ impl App {
         let group = GROUPS[self.group.selected().unwrap_or(0)];
         (0..self.items.len())
             .filter(|&i| group == "Semua" || group_of(&self.items[i].target.name) == group)
+            .filter(|&i| {
+                let name = self.items[i].target.name.to_lowercase();
+                name.contains(&self.query.to_lowercase())
+            })
             .collect()
     }
 
@@ -128,10 +159,41 @@ impl App {
             .sum()
     }
 
+    fn begin(&mut self, status: &str) {
+        full::CANCEL.store(false, Ordering::Relaxed);
+        self.busy = true;
+        self.status = status.into();
+    }
+
+    fn ask(&mut self, action: Action) {
+        self.confirm = Some((action, String::new()));
+    }
+
+    fn run_action(&mut self, action: Action, sender: &Sender<Message>) {
+        let result = match action {
+            Action::Clean => return self.start_clean(sender),
+            Action::Purge(path) => clean::purge(&path),
+            Action::Quarantine(path) => {
+                let session = clean::drive_root(&path)
+                    .join(clean::FOLDER)
+                    .join(report::now().1);
+                clean::quarantine(&path, &session).map(|_| {
+                    self.pages.files.retain(|e| e.path.exists());
+                })
+            }
+        };
+        self.status = match result {
+            Ok(()) => "Berhasil.".into(),
+            Err(error) => format!("Gagal: {error}"),
+        };
+        if self.page == 1 {
+            self.open_page(1);
+        }
+    }
+
     fn start_scan(&mut self, sender: &Sender<Message>) {
         self.items.clear();
-        self.busy = true;
-        self.status = "Memindai...".into();
+        self.begin("Memindai...");
         let sender = sender.clone();
         thread::spawn(move || scan_all(&sender));
     }
@@ -143,8 +205,7 @@ impl App {
             .filter(|i| i.checked)
             .map(|i| i.target.clone())
             .collect();
-        self.busy = true;
-        self.status = "Membersihkan...".into();
+        self.begin("Membersihkan...");
         let sender = sender.clone();
         thread::spawn(move || {
             let free_before = report::free_space();
@@ -184,6 +245,11 @@ impl App {
                         self.status = "Pemindaian selesai.".into();
                     }
                 }
+                Message::Listed(files) => {
+                    self.busy = false;
+                    self.status = format!("{} file ditampilkan.", files.len());
+                    self.pages.files = files;
+                }
                 Message::Cleaned(text) => {
                     self.start_scan(sender);
                     self.status = text;
@@ -221,27 +287,60 @@ impl App {
 
     fn ask_clean(&mut self) {
         if !self.busy && self.items.iter().any(|i| i.checked) {
-            self.confirm = Some(String::new());
+            self.ask(Action::Clean);
         }
     }
 
     pub fn key(&mut self, key: KeyEvent, sender: &Sender<Message>) {
-        if let Some(mut typed) = self.confirm.take() {
+        if let Some((action, mut typed)) = self.confirm.take() {
             match key.code {
                 KeyCode::Esc => return,
-                KeyCode::Enter if typed == "YA" => return self.start_clean(sender),
+                KeyCode::Enter if typed == action.word() => return self.run_action(action, sender),
                 KeyCode::Backspace => {
                     typed.pop();
                 }
                 KeyCode::Char(c) => typed.push(c.to_ascii_uppercase()),
                 _ => {}
             }
-            self.confirm = Some(typed);
+            self.confirm = Some((action, typed));
             return;
+        }
+        if self.searching {
+            match key.code {
+                KeyCode::Enter => self.searching = false,
+                KeyCode::Esc => {
+                    self.searching = false;
+                    self.query.clear();
+                }
+                KeyCode::Backspace => {
+                    self.query.pop();
+                }
+                KeyCode::Char(c) => self.query.push(c),
+                _ => {}
+            }
+            return;
+        }
+        match key.code {
+            KeyCode::Esc if self.busy => {
+                full::CANCEL.store(true, Ordering::Relaxed);
+                return;
+            }
+            KeyCode::Char('q') | KeyCode::Esc if !self.busy => {
+                self.quit = true;
+                return;
+            }
+            KeyCode::Char('/') => {
+                self.searching = true;
+                return;
+            }
+            KeyCode::Char(c @ '1'..='4') => {
+                return self.open_page(c as usize - '1' as usize);
+            }
+            _ if self.page != 0 => return self.page_key(key.code, sender),
+            _ => {}
         }
         let group = self.group.selected().unwrap_or(0);
         match key.code {
-            KeyCode::Char('q') | KeyCode::Esc if !self.busy => self.quit = true,
             KeyCode::Up => self.move_row(-1),
             KeyCode::Down => self.move_row(1),
             KeyCode::Left => self.move_group(group + GROUPS.len() - 1),
@@ -259,10 +358,27 @@ impl App {
         }
         let at = Position::new(mouse.column, mouse.row);
         match mouse.kind {
-            MouseEventKind::ScrollUp => self.move_row(-1),
-            MouseEventKind::ScrollDown => self.move_row(1),
+            MouseEventKind::ScrollUp => self.key(KeyCode::Up.into(), sender),
+            MouseEventKind::ScrollDown => self.key(KeyCode::Down.into(), sender),
             MouseEventKind::Down(MouseButton::Left) => {
-                if self.group_area.contains(at) {
+                if let Some(tab) = self.tab_areas.iter().position(|r| r.contains(at)) {
+                    self.open_page(tab);
+                } else if let Some(button) = self.buttons.iter().position(|r| r.contains(at)) {
+                    let code = match (self.page, button) {
+                        (0, 0) => KeyCode::Char('p'),
+                        (0, _) => KeyCode::Char('b'),
+                        (1, 0) | (2, 0) => KeyCode::Enter,
+                        (2, _) => KeyCode::Char('r'),
+                        (3, 0) => KeyCode::Char('p'),
+                        _ => KeyCode::Char('h'),
+                    };
+                    self.key(code.into(), sender);
+                } else if self.page != 0 {
+                    if let Some(row) = at.y.checked_sub(self.table_area.y + 1) {
+                        let row = usize::from(row) + self.pages.state.offset();
+                        self.pages.state.select(Some(row));
+                    }
+                } else if self.group_area.contains(at) {
                     let row = usize::from(at.y.saturating_sub(self.group_area.y + 1));
                     if row < GROUPS.len() {
                         self.move_group(row);
@@ -276,10 +392,6 @@ impl App {
                             self.toggle(row);
                         }
                     }
-                } else if self.scan_button.contains(at) && !self.busy {
-                    self.start_scan(sender);
-                } else if self.clean_button.contains(at) {
-                    self.ask_clean();
                 }
             }
             _ => {}
@@ -307,7 +419,20 @@ impl App {
             "◆"
         };
         let title = format!("{spin} MASSBIT v{}", env!("CARGO_PKG_VERSION"));
-        frame.render_widget(Paragraph::new(title.fg(PINK).bold()), top);
+        let [brand, tabs] =
+            Layout::horizontal([Constraint::Length(20), Constraint::Min(0)]).areas(top);
+        frame.render_widget(Paragraph::new(title.fg(PINK).bold()), brand);
+        let cells: [Rect; 4] = Layout::horizontal([Constraint::Length(15); 4]).areas(tabs);
+        self.tab_areas = cells.map(|r| Rect { height: 1, ..r });
+        for (i, name) in TABS.iter().enumerate() {
+            let text = Paragraph::new(format!(" {} {name} ", i + 1));
+            let style = if i == self.page {
+                Style::new().bg(PINK).fg(BACK)
+            } else {
+                Style::new().fg(PINK)
+            };
+            frame.render_widget(text.style(style), self.tab_areas[i]);
+        }
 
         let panel = |name| {
             Block::bordered()
@@ -384,23 +509,31 @@ impl App {
             self.status
         );
         frame.render_widget(Paragraph::new(text), status);
-        let [scan_button, _, clean_button, help] = Layout::horizontal([
-            Constraint::Length(13),
+        let labels = match self.page {
+            0 => ["[P] Pindai", "[B] Bersihkan"],
+            1 => ["[Enter] Pulihkan", "[H] Hapus"],
+            2 => ["[Enter] Buka", "[R] Muat ulang"],
+            _ => ["[P] File besar", "[H] Karantina"],
+        };
+        let [first, _, second, help] = Layout::horizontal([
+            Constraint::Length(20),
             Constraint::Length(1),
-            Constraint::Length(17),
+            Constraint::Length(18),
             Constraint::Min(0),
         ])
         .areas(buttons);
-        self.scan_button = scan_button;
-        self.clean_button = clean_button;
-        frame.render_widget(Paragraph::new(" [P] Pindai ").style(highlight), scan_button);
-        frame.render_widget(
-            Paragraph::new(" [B] Bersihkan ").style(highlight),
-            clean_button,
-        );
-        frame.render_widget(Paragraph::new("  ↑↓ ←→ Spasi  [Q] Keluar").dim(), help);
+        self.buttons = [first, second];
+        for (label, area) in labels.into_iter().zip(self.buttons) {
+            frame.render_widget(Paragraph::new(format!(" {label}")).style(highlight), area);
+        }
+        let hint = format!("  / cari: {}  [Q] Keluar", self.query);
+        frame.render_widget(Paragraph::new(hint.dim()), help);
+        if self.page != 0 {
+            self.table_area = middle.union(detail);
+            self.draw_page(frame, self.table_area);
+        }
 
-        if let Some(typed) = &self.confirm {
+        if let Some((action, typed)) = &self.confirm {
             let area = frame.area();
             let width = area.width.min(54);
             let height = area.height.min(8);
@@ -410,9 +543,17 @@ impl App {
                 width,
                 height,
             );
+            let what = match action {
+                Action::Clean => format!(
+                    "{} akan dihapus PERMANEN.\nTutup browser dulu.",
+                    human(self.selected_bytes())
+                ),
+                Action::Purge(path) => format!("Hapus PERMANEN sesi:\n{}", path.display()),
+                Action::Quarantine(path) => format!("Pindahkan ke karantina:\n{}", path.display()),
+            };
             let text = format!(
-                "{} akan dihapus PERMANEN.\nTutup browser dulu.\n\nKetik YA lalu Enter (Esc batal): {typed}",
-                human(self.selected_bytes())
+                "{what}\n\nKetik {} lalu Enter (Esc batal): {typed}",
+                action.word()
             );
             frame.render_widget(Clear, popup);
             frame.render_widget(

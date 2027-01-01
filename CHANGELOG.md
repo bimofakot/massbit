@@ -5,6 +5,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/), ve
 ## [Unreleased]
 
 ### Added
+- Tab Karantina, Laporan, dan File besar, pencarian, serta batal memindai.
 - Jendela sendiri dengan font bawaan; mode terminal lewat `--terminal`.
 - Tampilan terminal interaktif (keyboard dan mouse) bertema pink.
 - Bersihkan kategori aman (`--bersihkan`) dengan konfirmasi dan laporan HTML.

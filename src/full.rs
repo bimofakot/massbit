@@ -6,6 +6,10 @@ use std::fs::{self, File, Metadata};
 use std::hash::Hasher;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Diisi true untuk membatalkan pemindaian.
+pub static CANCEL: AtomicBool = AtomicBool::new(false);
 
 use crate::scan::Level;
 
@@ -63,6 +67,9 @@ fn is_cloud(_meta: &Metadata) -> bool {
 pub fn walk(root: &Path, out: &mut Walk) {
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
+        if CANCEL.load(Ordering::Relaxed) {
+            return;
+        }
         let Ok(entries) = fs::read_dir(&dir) else {
             out.failed += 1;
             continue;
