@@ -1,0 +1,49 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cocokkan tag dengan versi Cargo
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME tidak sama dengan versi $version"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Test
+        run: cargo test --locked
+      - name: Build
+        run: cargo build --release --locked
+      - name: SHA-256
+        run: |
+          mkdir dist
+          cp target/release/massbit.exe dist/
+          cd dist && sha256sum massbit.exe > massbit.exe.sha256
+          echo "HASH=$(cut -d' ' -f1 massbit.exe.sha256)" >> "$GITHUB_ENV"
+      - name: Kirim ke VirusTotal
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        run: |
+          if [ -z "$VT_API_KEY" ]; then
+            echo "VT=Belum dipindai (secret VT_API_KEY belum diisi)." >> "$GITHUB_ENV"
+          else
+            curl --fail -sS -H "x-apikey: $VT_API_KEY" -F "file=@dist/massbit.exe" https://www.virustotal.com/api/v3/files > /dev/null
+            echo "VT=https://www.virustotal.com/gui/file/$HASH" >> "$GITHUB_ENV"
+          fi
+      - name: Buat draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          awk -v v="$VERSION" '/^## \[/{p=index($0,"["v"]")>0; next} p' CHANGELOG.md > notes.md
+          printf '\n**SHA-256:** `%s`\n\n**VirusTotal:** %s\n' "$HASH" "$VT" >> notes.md
+          gh release create "$GITHUB_REF_NAME" dist/massbit.exe dist/massbit.exe.sha256 \
+            --draft --verify-tag --title "Massbit $GITHUB_REF_NAME" --notes-file notes.md

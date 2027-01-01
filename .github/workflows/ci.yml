@@ -33,6 +33,13 @@ jobs:
         id: test
         continue-on-error: true
         run: cargo test --no-fail-fast 2>&1 | tee test.log
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: Audit
+        id: audit
+        continue-on-error: true
+        run: cargo audit 2>&1 | tee audit.log
       - name: Rangkuman
         if: always()
         env:
@@ -41,6 +48,7 @@ jobs:
             fmt:${{ steps.fmt.outcome }}
             clippy:${{ steps.clippy.outcome }}
             test:${{ steps.test.outcome }}
+            audit:${{ steps.audit.outcome }}
         run: |
           failed=0
           : > problems.txt
