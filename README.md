@@ -14,7 +14,7 @@ Pembersih sampah penyimpanan untuk Windows 10/11 (64-bit), dibuat oleh **massbim
 - Bahasa Indonesia dan Inggris
 
 ## Tampilan
-Jalankan tanpa opsi untuk membuka tampilan interaktif.
+Jalankan tanpa opsi untuk membuka jendela Massbit, atau `--terminal` untuk tampilan di terminal. Font jendela berasal dari X11 misc-fixed (domain publik) lewat `embedded-graphics-unicodefonts`.
 
 ## Perintah
 | Perintah | Fungsi |

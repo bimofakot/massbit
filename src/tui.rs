@@ -40,19 +40,19 @@ struct Item {
     checked: bool,
 }
 
-enum Message {
+pub enum Message {
     Found(Target, Total),
     Scanned,
     Cleaned(String),
 }
 
 #[derive(Default)]
-struct App {
+pub struct App {
     items: Vec<Item>,
     group: ListState,
     table: TableState,
-    busy: bool,
-    tick: usize,
+    pub busy: bool,
+    pub tick: usize,
     status: String,
     /// Teks yang sedang diketik di jendela konfirmasi.
     confirm: Option<String>,
@@ -60,7 +60,7 @@ struct App {
     table_area: Rect,
     scan_button: Rect,
     clean_button: Rect,
-    quit: bool,
+    pub quit: bool,
 }
 
 fn group_of(name: &str) -> &'static str {
@@ -103,6 +103,16 @@ fn scan_all(sender: &Sender<Message>) {
 }
 
 impl App {
+    /// Aplikasi baru yang langsung mulai memindai.
+    pub fn start() -> (Self, Sender<Message>, Receiver<Message>) {
+        let (sender, receiver) = mpsc::channel();
+        let mut app = Self::default();
+        app.group.select(Some(0));
+        app.table.select(Some(0));
+        app.start_scan(&sender);
+        (app, sender, receiver)
+    }
+
     fn visible(&self) -> Vec<usize> {
         let group = GROUPS[self.group.selected().unwrap_or(0)];
         (0..self.items.len())
@@ -160,7 +170,7 @@ impl App {
         });
     }
 
-    fn receive(&mut self, receiver: &Receiver<Message>, sender: &Sender<Message>) {
+    pub fn receive(&mut self, receiver: &Receiver<Message>, sender: &Sender<Message>) {
         while let Ok(message) = receiver.try_recv() {
             match message {
                 Message::Found(target, total) => self.items.push(Item {
@@ -215,7 +225,7 @@ impl App {
         }
     }
 
-    fn key(&mut self, key: KeyEvent, sender: &Sender<Message>) {
+    pub fn key(&mut self, key: KeyEvent, sender: &Sender<Message>) {
         if let Some(mut typed) = self.confirm.take() {
             match key.code {
                 KeyCode::Esc => return,
@@ -243,7 +253,7 @@ impl App {
         }
     }
 
-    fn mouse(&mut self, mouse: MouseEvent, sender: &Sender<Message>) {
+    pub fn mouse(&mut self, mouse: MouseEvent, sender: &Sender<Message>) {
         if self.confirm.is_some() {
             return;
         }
@@ -276,7 +286,7 @@ impl App {
         }
     }
 
-    fn draw(&mut self, frame: &mut Frame) {
+    pub fn draw(&mut self, frame: &mut Frame) {
         let base = Style::new().bg(BACK).fg(Color::White);
         frame.render_widget(Block::new().style(base), frame.area());
         let [top, middle, detail, bottom] = Layout::vertical([
@@ -417,11 +427,7 @@ impl App {
 }
 
 fn event_loop(terminal: &mut DefaultTerminal) -> io::Result<()> {
-    let (sender, receiver) = mpsc::channel();
-    let mut app = App::default();
-    app.group.select(Some(0));
-    app.table.select(Some(0));
-    app.start_scan(&sender);
+    let (mut app, sender, receiver) = App::start();
     while !app.quit {
         app.receive(&receiver, &sender);
         terminal.draw(|frame| app.draw(frame))?;
