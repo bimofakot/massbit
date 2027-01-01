@@ -15,11 +15,12 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Siapkan toolchain
         id: setup
         continue-on-error: true
         run: rustup component add rustfmt clippy 2>&1 | tee setup.log
+      - uses: Swatinem/rust-cache@v2
       - name: Format
         id: fmt
         continue-on-error: true
@@ -32,10 +33,13 @@ jobs:
         id: test
         continue-on-error: true
         run: cargo test --no-fail-fast 2>&1 | tee test.log
-      - name: Build
-        id: build
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: Audit
+        id: audit
         continue-on-error: true
-        run: cargo build --release 2>&1 | tee build.log
+        run: cargo audit 2>&1 | tee audit.log
       - name: Rangkuman
         if: always()
         env:
@@ -44,26 +48,47 @@ jobs:
             fmt:${{ steps.fmt.outcome }}
             clippy:${{ steps.clippy.outcome }}
             test:${{ steps.test.outcome }}
-            build:${{ steps.build.outcome }}
+            audit:${{ steps.audit.outcome }}
         run: |
           failed=0
+          : > problems.txt
           {
             echo "## Hasil CI Massbit"
-            echo "Commit ${GITHUB_SHA::7}, $(rustc --version)"
             echo
-            for item in $RESULTS; do echo "- ${item%%:*}: ${item#*:}"; done
-            for item in $RESULTS; do
-              name=${item%%:*}
-              if [ "${item#*:}" != "success" ]; then
-                echo
-                echo "### Error: $name"
-                echo '~~~text'
-                tail -n 150 "$name.log" 2>/dev/null || echo "(tidak ada log)"
-                echo '~~~'
-              fi
-            done
-          } > report.md
-          for item in $RESULTS; do [ "${item#*:}" = "success" ] || failed=1; done
-          # Blok kode di summary punya tombol salin.
-          { echo '````markdown'; cat report.md; echo '````'; } >> "$GITHUB_STEP_SUMMARY"
+            echo "| Pemeriksaan | Hasil |"
+            echo "|---|---|"
+          } > summary.md
+          for item in $RESULTS; do
+            name=${item%%:*}
+            result=${item#*:}
+            if [ "$result" = "success" ]; then
+              echo "| $name | ✅ Lolos |" >> summary.md
+            else
+              echo "| $name | ❌ Gagal |" >> summary.md
+              failed=1
+            fi
+            # Ambil hanya blok error, warning, dan tes yang gagal.
+            found=$(awk '/^(error|warning)(\[|:)|^---- /{p=1} /^$/{p=0} p || / FAILED$/' "$name.log" 2>/dev/null || true)
+            if [ -z "$found" ] && [ "$result" != "success" ]; then
+              found=$(tail -n 80 "$name.log" 2>/dev/null || echo "(tidak ada log)")
+            fi
+            if [ -n "$found" ]; then
+              printf '### %s\n%s\n\n' "$name" "$found" >> problems.txt
+            fi
+          done
+          {
+            echo
+            echo "Commit \`${GITHUB_SHA::7}\` · $(rustc --version)"
+            if [ -s problems.txt ]; then
+              echo
+              echo "### Error dan warning (salin ke agent)"
+              echo '````text'
+              head -c 60000 problems.txt
+              echo '````'
+            else
+              echo
+              echo "Semua pemeriksaan lolos tanpa error atau warning."
+            fi
+          } >> summary.md
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
           exit $failed

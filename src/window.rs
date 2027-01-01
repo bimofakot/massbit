@@ -132,10 +132,51 @@ impl eframe::App for Window {
     }
 }
 
+/// Ikon berlian pink, digambar dari kode.
+fn icon() -> egui::IconData {
+    let mut rgba = Vec::with_capacity(64 * 64 * 4);
+    for y in 0..64i32 {
+        for x in 0..64i32 {
+            let alpha = if (x - 32).abs() + (y - 32).abs() < 30 {
+                255
+            } else {
+                0
+            };
+            rgba.extend([0xFF, 0x4F, 0xA3, alpha]);
+        }
+    }
+    egui::IconData {
+        rgba,
+        width: 64,
+        height: 64,
+    }
+}
+
+/// Tutup konsol hanya jika dibuka lewat klik dua kali (tidak dipakai proses lain).
+#[cfg(windows)]
+fn hide_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+        fn FreeConsole() -> i32;
+    }
+    let mut list = [0u32; 2];
+    // SAFETY: buffer berisi dua elemen sesuai jumlah yang diberikan.
+    unsafe {
+        if GetConsoleProcessList(list.as_mut_ptr(), 2) == 1 {
+            FreeConsole();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_console() {}
+
 pub fn run() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Massbit")
+            .with_icon(icon())
             .with_inner_size([920.0, 600.0])
             .with_min_inner_size([720.0, 430.0]),
         ..Default::default()
@@ -143,6 +184,9 @@ pub fn run() -> eframe::Result {
     eframe::run_native(
         "Massbit",
         options,
-        Box::new(|_| Ok(Box::new(Window::new()))),
+        Box::new(|_| {
+            hide_console();
+            Ok(Box::new(Window::new()))
+        }),
     )
 }

@@ -2,16 +2,25 @@
 
 Pembersih sampah penyimpanan untuk Windows 10/11 (64-bit), dibuat oleh **massbimdev** ([@bimofakot](https://github.com/bimofakot)).
 
-> **Status: tahap awal.** Belum bisa memindai atau menghapus apa pun.
+> **Status: versi awal (`0.0.x`).** Coba di komputer sendiri dulu sebelum dipakai di komputer konsumen.
 
 *English: a storage junk cleaner for Windows, in early development.*
 
-## Rencana fitur v0.0.1
+## Fitur
 - Pindai dulu, baru bersihkan, dengan konfirmasi
 - Tingkat keamanan: Aman, Hati-hati, Risiko tinggi, Terkunci
 - Karantina yang bisa dikembalikan
 - Laporan HTML yang mudah dipahami
 - Bahasa Indonesia dan Inggris
+
+## Unduh
+Ambil `massbit.exe` dari halaman [Releases](https://github.com/bimofakot/massbit/releases), lalu cocokkan hash-nya:
+
+```powershell
+Get-FileHash .\massbit.exe -Algorithm SHA256
+```
+
+File belum ditandatangani, jadi Windows SmartScreen bisa menampilkan peringatan.
 
 ## Tampilan
 Jalankan tanpa opsi untuk membuka jendela Massbit, atau `--terminal` untuk tampilan di terminal. Font jendela berasal dari X11 misc-fixed (domain publik) lewat `embedded-graphics-unicodefonts`.

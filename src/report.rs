@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
+use crate::lang::tr;
 use crate::scan::human;
 
 pub struct Report {
@@ -21,43 +22,98 @@ fn escape(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// Folder laporan: sebelah .exe, lalu Documents.
+pub fn folders() -> Vec<PathBuf> {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("Laporan")));
+    let documents =
+        std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Documents/Massbit/Laporan"));
+    [beside, documents].into_iter().flatten().collect()
+}
+
 impl Report {
     pub fn html(&self, time: &str) -> String {
         let total: u64 = self.rows.iter().map(|r| r.2).sum();
+        let files: u64 = self.rows.iter().map(|r| r.1).sum();
         let free = |v: Option<u64>| v.map_or("-".to_string(), human);
-        let mut people = String::new();
+        let pc = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "-".into());
+        let ram = memory();
+        let held = quarantined();
+
+        let mut info = vec![(tr("Komputer"), escape(&pc))];
+        if let Some(ram) = ram {
+            info.push(("RAM", human(ram)));
+        }
         for (label, value) in [("Teknisi", &self.technician), ("Konsumen", &self.customer)] {
             if !value.is_empty() {
-                people += &format!("<p>{label}: {}</p>", escape(value));
+                info.push((tr(label), escape(value)));
             }
         }
+        let info: String = info
+            .iter()
+            .map(|(label, value)| format!("<tr><th>{label}</th><td>{value}</td></tr>"))
+            .collect();
+
+        let mut tips = Vec::new();
+        if disk_space().is_some_and(|(free, total)| free < total / 10) {
+            tips.push(tr(
+                "Disk C: hampir penuh. Pertimbangkan SSD yang lebih besar.",
+            ));
+        }
+        if ram.is_some_and(|r| r < 7 * 1024 * 1024 * 1024) {
+            tips.push(tr(
+                "RAM kecil. Menambah RAM bisa membuat komputer lebih lancar.",
+            ));
+        }
+        let tips: String = tips
+            .iter()
+            .map(|t| format!("<p class=\"tip\">{t}</p>"))
+            .collect();
+
         let rows: String = self
             .rows
             .iter()
             .map(|(name, files, bytes, skipped)| {
                 format!(
                     "<tr><td>{}</td><td>{files}</td><td>{}</td><td>{skipped}</td></tr>",
-                    escape(name),
+                    escape(tr(name)),
                     human(*bytes)
                 )
             })
             .collect();
+
         format!(
-            "<!doctype html><html lang=\"id\"><meta charset=\"utf-8\">\
+            "<!doctype html><meta charset=\"utf-8\">\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-<title>Laporan Massbit</title><style>\
-body{{font:16px system-ui,sans-serif;max-width:720px;margin:32px auto;padding:0 16px;color:#1c1e26}}\
-h1{{color:#d6277a}}.big{{font-size:40px;font-weight:700;color:#d6277a}}\
-table{{width:100%;border-collapse:collapse}}td,th{{border-bottom:1px solid #ddd;padding:8px;text-align:left}}\
-</style><h1>Massbit: Laporan Bersih-Bersih</h1><p>{time}</p>{people}\
-<p>Ruang yang dibersihkan</p><p class=\"big\">{}</p>\
-<p>Sisa ruang C: sebelum {} dan sesudah {}</p>\
-<details open><summary>Rincian</summary><table>\
-<tr><th>Lokasi</th><th>File dihapus</th><th>Ukuran</th><th>Dilewati</th></tr>{rows}</table></details>\
-<p>File dilewati biasanya sedang dipakai, masih baru, atau butuh hak Administrator.</p></html>",
-            human(total),
-            free(self.free_before),
-            free(self.free_after)
+<title>Massbit</title><style>\
+body{{font:16px system-ui,sans-serif;max-width:720px;margin:0 auto;padding:24px;color:#1c1e26}}\
+header{{background:#ff4fa3;color:#fff;border-radius:16px;padding:24px;text-align:center}}\
+.big{{font-size:48px;font-weight:700}}table{{width:100%;border-collapse:collapse;margin:16px 0}}\
+td,th{{border-bottom:1px solid #eee;padding:8px;text-align:left}}\
+.tip{{background:#fff4d6;border-radius:8px;padding:12px}}summary{{cursor:pointer;color:#d6277a}}\
+</style><header><div>◆ MASSBIT · {title}</div><div class=\"big\">{freed}</div><div>{cleared}</div></header>\
+<p>{time}</p><table>{info}\
+<tr><th>{before}</th><td>{free_before}</td></tr><tr><th>{after}</th><td>{free_after}</td></tr>\
+<tr><th>{removed}</th><td>{files}</td></tr><tr><th>{kept}</th><td>{held}</td></tr></table>{tips}\
+<details><summary>{detail}</summary><table><tr><th>{place}</th><th>{count}</th><th>{size}</th>\
+<th>{skip}</th></tr>{rows}</table><p>{note}</p></details>",
+            title = tr("Laporan Bersih-Bersih"),
+            freed = human(total),
+            cleared = tr("ruang dibersihkan"),
+            before = tr("Sisa ruang C: sebelum"),
+            free_before = free(self.free_before),
+            after = tr("Sisa ruang C: sesudah"),
+            free_after = free(self.free_after),
+            removed = tr("File dihapus"),
+            kept = tr("Masih di karantina"),
+            held = human(held),
+            detail = tr("Lihat rincian"),
+            place = tr("Lokasi"),
+            count = tr("File"),
+            size = tr("Ukuran"),
+            skip = tr("Dilewati"),
+            note = tr("File dilewati biasanya sedang dipakai, masih baru, atau butuh Administrator."),
         )
     }
 
@@ -65,12 +121,7 @@ table{{width:100%;border-collapse:collapse}}td,th{{border-bottom:1px solid #ddd;
     pub fn save(&self) -> io::Result<PathBuf> {
         let (time, stamp) = now();
         let name = format!("massbit_{stamp}.html");
-        let beside = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join("Laporan")));
-        let documents = std::env::var_os("USERPROFILE")
-            .map(|h| PathBuf::from(h).join("Documents/Massbit/Laporan"));
-        for dir in [beside, documents].into_iter().flatten() {
+        for dir in folders() {
             let path = dir.join(&name);
             if fs::create_dir_all(&dir).is_ok() && fs::write(&path, self.html(&time)).is_ok() {
                 return Ok(path);
@@ -122,8 +173,23 @@ pub fn now() -> (String, String) {
     (seconds.to_string(), seconds.to_string())
 }
 
+/// Total ukuran file di folder karantina C: dan D:.
+fn quarantined() -> u64 {
+    ["C:\\", "D:\\"]
+        .iter()
+        .map(|d| PathBuf::from(d).join(crate::clean::FOLDER))
+        .filter(|d| d.is_dir())
+        .map(|d| {
+            let mut walk = crate::full::Walk::default();
+            crate::full::walk(&d, &mut walk);
+            walk.files.iter().map(|f| f.0).sum::<u64>()
+        })
+        .sum()
+}
+
+/// Sisa dan total ruang drive C.
 #[cfg(windows)]
-pub fn free_space() -> Option<u64> {
+fn disk_space() -> Option<(u64, u64)> {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetDiskFreeSpaceExW(
@@ -137,11 +203,43 @@ pub fn free_space() -> Option<u64> {
     let (mut available, mut total, mut free) = (0, 0, 0);
     // SAFETY: string diakhiri nol dan ketiga pointer valid.
     let ok = unsafe { GetDiskFreeSpaceExW(dir.as_ptr(), &mut available, &mut total, &mut free) };
-    (ok != 0).then_some(available)
+    (ok != 0).then_some((available, total))
 }
 
 #[cfg(not(windows))]
+fn disk_space() -> Option<(u64, u64)> {
+    None
+}
+
 pub fn free_space() -> Option<u64> {
+    disk_space().map(|(free, _)| free)
+}
+
+#[cfg(windows)]
+fn memory() -> Option<u64> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Status {
+        length: u32,
+        load: u32,
+        total_physical: u64,
+        rest: [u64; 6],
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalMemoryStatusEx(status: *mut Status) -> i32;
+    }
+    let mut status = Status {
+        length: std::mem::size_of::<Status>() as u32,
+        ..Status::default()
+    };
+    // SAFETY: tata letak sama dengan MEMORYSTATUSEX dan length sudah diisi.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+    (ok != 0).then_some(status.total_physical)
+}
+
+#[cfg(not(windows))]
+fn memory() -> Option<u64> {
     None
 }
 
