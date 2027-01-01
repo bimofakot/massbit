@@ -1,14 +1,22 @@
 //! Massbit: pembersih sampah penyimpanan untuk Windows.
 
+mod clean;
+mod commands;
 mod full;
+mod report;
 mod scan;
 
 use std::env;
 use std::path::PathBuf;
 
 fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if commands::run(&args) {
+        return;
+    }
+
     println!("Massbit v{} oleh massbimdev", env!("CARGO_PKG_VERSION"));
-    println!("Memindai saja, tidak ada yang dihapus.\n");
+    println!("Mode pindai, tidak ada yang dihapus.\n");
 
     let (Some(local), Some(windows)) = (env::var_os("LOCALAPPDATA"), env::var_os("SystemRoot"))
     else {
@@ -47,7 +55,6 @@ fn main() {
         println!("{failed} item tidak bisa dibaca. Sebagian butuh hak Administrator.");
     }
 
-    let args: Vec<String> = env::args().skip(1).collect();
     let find_duplicates = args.iter().any(|a| a == "--ganda");
     if find_duplicates || args.iter().any(|a| a == "--penuh") {
         scan_drives(&drives, find_duplicates);

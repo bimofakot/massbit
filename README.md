@@ -13,6 +13,14 @@ Pembersih sampah penyimpanan untuk Windows 10/11 (64-bit), dibuat oleh **massbim
 - Laporan HTML yang mudah dipahami
 - Bahasa Indonesia dan Inggris
 
+## Perintah (sementara, sebelum ada tampilan)
+| Perintah | Fungsi |
+|---|---|
+| `--bersihkan` | Hapus permanen kategori Aman, lalu buat laporan. Opsi: `--teknisi`, `--konsumen` |
+| `--karantina <file>` | Pindahkan satu file ke karantina |
+| `--pulihkan <folder sesi>` | Kembalikan ke lokasi asal |
+| `--kosongkan <folder sesi>` | Hapus permanen isi sesi |
+
 ## Batasan
 Massbit melegakan penyimpanan. Ia tidak menambah RAM, tidak membersihkan registry, tidak uninstall aplikasi, dan tidak mengirim data ke internet.
 
