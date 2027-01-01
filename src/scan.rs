@@ -16,6 +16,8 @@ pub struct Total {
 pub enum Level {
     Aman,
     HatiHati,
+    RisikoTinggi,
+    Terkunci,
 }
 
 impl Level {
@@ -23,6 +25,8 @@ impl Level {
         match self {
             Level::Aman => "Aman",
             Level::HatiHati => "Hati-hati",
+            Level::RisikoTinggi => "Risiko tinggi",
+            Level::Terkunci => "Terkunci",
         }
     }
 }
@@ -95,6 +99,24 @@ pub fn known_targets(local: &Path, windows: &Path, drives: &[PathBuf]) -> Vec<Ta
     }
     list.retain(|t| t.path.exists());
     list
+}
+
+/// Cache alat developer. Bisa diunduh ulang, tetapi butuh internet.
+pub fn dev_targets(local: &Path, home: &Path) -> Vec<Target> {
+    [
+        ("Cache npm", local.join("npm-cache")),
+        ("Cache pip", local.join("pip/Cache")),
+        ("Cache Cargo", home.join(".cargo/registry/cache")),
+        ("Sumber paket Cargo", home.join(".cargo/registry/src")),
+        ("Cache Gradle", home.join(".gradle/caches")),
+    ]
+    .into_iter()
+    .filter(|(_, path)| path.exists())
+    .map(|(name, path)| Target {
+        level: Level::HatiHati,
+        ..target(name, path)
+    })
+    .collect()
 }
 
 /// Menghitung isi lokasi. Symlink dan junction tidak diikuti.
