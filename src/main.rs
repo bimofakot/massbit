@@ -3,6 +3,7 @@
 mod clean;
 mod commands;
 mod full;
+mod lang;
 mod report;
 mod scan;
 mod tui;
@@ -12,6 +13,7 @@ use std::env;
 use std::path::PathBuf;
 
 fn main() {
+    lang::detect();
     let args: Vec<String> = env::args().skip(1).collect();
     let terminal = args.first().is_some_and(|a| a == "--terminal");
     if args.is_empty() || terminal {

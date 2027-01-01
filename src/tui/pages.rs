@@ -13,6 +13,7 @@ use ratatui::widgets::{Block, List, ListState};
 use ratatui::Frame;
 
 use super::{Action, App, Message, BACK, PINK};
+use crate::lang::tr;
 use crate::{clean, full, report, scan};
 
 pub struct Entry {
@@ -50,7 +51,7 @@ fn find_files(duplicates: bool) -> Vec<Entry> {
         full::walk(drive, &mut walk);
     }
     let item = |prefix: &str, size: u64, path: &Path| {
-        let level = full::level_of(path).label();
+        let level = tr(full::level_of(path).label());
         let text = format!("{prefix}{:>9} [{level}] ", scan::human(size));
         entry(text, path.to_path_buf())
     };
@@ -118,8 +119,14 @@ impl App {
             (1, KeyCode::Enter) => {
                 if let Some(path) = path {
                     self.status = match clean::restore(&path) {
-                        Ok(o) => format!("Dipulihkan {}, dilewati {}.", o.files, o.skipped),
-                        Err(error) => format!("Gagal: {error}"),
+                        Ok(o) => format!(
+                            "{} {}, {} {}.",
+                            tr("Dipulihkan"),
+                            o.files,
+                            tr("dilewati"),
+                            o.skipped
+                        ),
+                        Err(error) => format!("{}: {error}", tr("Gagal")),
                     };
                 }
             }
@@ -131,13 +138,13 @@ impl App {
             (2, KeyCode::Enter) => {
                 if let Some(path) = path {
                     if Command::new("explorer").arg(path).spawn().is_err() {
-                        self.status = "Laporan tidak bisa dibuka.".into();
+                        self.status = tr("Laporan tidak bisa dibuka.").into();
                     }
                 }
             }
             (2, KeyCode::Char('r')) => self.open_page(2),
             (3, KeyCode::Char(c @ ('p' | 'g'))) if !self.busy => {
-                self.begin("Memindai seluruh drive... (Esc batal)");
+                self.begin(tr("Memindai seluruh drive... (Esc batal)"));
                 let sender = sender.clone();
                 thread::spawn(move || {
                     let _ = sender.send(Message::Listed(find_files(c == 'g')));
@@ -147,7 +154,7 @@ impl App {
                 if let Some(path) = path {
                     match clean::check(&path) {
                         Ok(path) => self.ask(Action::Quarantine(path)),
-                        Err(error) => self.status = format!("Ditolak: {error}"),
+                        Err(error) => self.status = format!("{}: {error}", tr("Ditolak")),
                     }
                 }
             }
@@ -158,9 +165,9 @@ impl App {
     pub(super) fn draw_page(&mut self, frame: &mut Frame, area: Rect) {
         let rows: Vec<String> = self.listed().iter().map(|e| e.label.clone()).collect();
         let title = match self.page {
-            1 => "Sesi karantina",
-            2 => "Laporan tersimpan",
-            _ => "File besar dan ganda (P: besar, G: ganda)",
+            1 => tr("Sesi karantina"),
+            2 => tr("Laporan tersimpan"),
+            _ => tr("File besar dan ganda (P: besar, G: ganda)"),
         };
         let list = List::new(rows)
             .block(

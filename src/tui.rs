@@ -21,6 +21,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Block, Clear, List, ListState, Paragraph, Row, Table, TableState, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
+use crate::lang::{self, tr};
 use crate::report::{self, Report};
 use crate::scan::{self, human, Level, Target, Total};
 use crate::{clean, full};
@@ -183,8 +184,8 @@ impl App {
             }
         };
         self.status = match result {
-            Ok(()) => "Berhasil.".into(),
-            Err(error) => format!("Gagal: {error}"),
+            Ok(()) => tr("Berhasil.").into(),
+            Err(error) => format!("{}: {error}", tr("Gagal")),
         };
         if self.page == 1 {
             self.open_page(1);
@@ -193,7 +194,7 @@ impl App {
 
     fn start_scan(&mut self, sender: &Sender<Message>) {
         self.items.clear();
-        self.begin("Memindai...");
+        self.begin(tr("Memindai..."));
         let sender = sender.clone();
         thread::spawn(move || scan_all(&sender));
     }
@@ -205,7 +206,7 @@ impl App {
             .filter(|i| i.checked)
             .map(|i| i.target.clone())
             .collect();
-        self.begin("Membersihkan...");
+        self.begin(tr("Membersihkan..."));
         let sender = sender.clone();
         thread::spawn(move || {
             let free_before = report::free_space();
@@ -224,8 +225,8 @@ impl App {
                 free_after: report::free_space(),
             };
             let text = match report.save() {
-                Ok(path) => format!("Selesai. Laporan: {}", path.display()),
-                Err(error) => format!("Selesai, tetapi {error}"),
+                Ok(path) => format!("{}: {}", tr("Selesai. Laporan"), path.display()),
+                Err(error) => format!("{} {error}", tr("Selesai, tetapi")),
             };
             let _ = sender.send(Message::Cleaned(text));
         });
@@ -241,13 +242,13 @@ impl App {
                 }),
                 Message::Scanned => {
                     self.busy = false;
-                    if self.status == "Memindai..." {
-                        self.status = "Pemindaian selesai.".into();
+                    if self.status == tr("Memindai...") {
+                        self.status = tr("Pemindaian selesai.").into();
                     }
                 }
                 Message::Listed(files) => {
                     self.busy = false;
-                    self.status = format!("{} file ditampilkan.", files.len());
+                    self.status = format!("{} {}.", files.len(), tr("file ditampilkan"));
                     self.pages.files = files;
                 }
                 Message::Cleaned(text) => {
@@ -265,7 +266,7 @@ impl App {
             if item.target.level == Level::Aman {
                 item.checked = !item.checked;
             } else {
-                self.status = "Hanya kategori Aman yang bisa dibersihkan dari sini.".into();
+                self.status = tr("Hanya kategori Aman yang bisa dibersihkan dari sini.").into();
             }
         }
     }
@@ -329,6 +330,7 @@ impl App {
                 self.quit = true;
                 return;
             }
+            KeyCode::Char('l') => return lang::toggle(),
             KeyCode::Char('/') => {
                 self.searching = true;
                 return;
@@ -425,7 +427,7 @@ impl App {
         let cells: [Rect; 4] = Layout::horizontal([Constraint::Length(15); 4]).areas(tabs);
         self.tab_areas = cells.map(|r| Rect { height: 1, ..r });
         for (i, name) in TABS.iter().enumerate() {
-            let text = Paragraph::new(format!(" {} {name} ", i + 1));
+            let text = Paragraph::new(format!(" {} {} ", i + 1, tr(name)));
             let style = if i == self.page {
                 Style::new().bg(PINK).fg(BACK)
             } else {
@@ -440,8 +442,8 @@ impl App {
                 .border_style(Style::new().fg(PINK))
         };
         let highlight = Style::new().bg(PINK).fg(BACK);
-        let groups = List::new(GROUPS)
-            .block(panel("Kategori"))
+        let groups = List::new(GROUPS.map(tr))
+            .block(panel(tr("Kategori")))
             .highlight_style(highlight);
         frame.render_stateful_widget(groups, left, &mut self.group);
 
@@ -463,10 +465,10 @@ impl App {
                 };
                 let bar = "█".repeat((item.total.bytes * 10 / largest) as usize);
                 Row::new([
-                    Line::from(format!("{mark} {}", item.target.name)),
+                    Line::from(format!("{mark} {}", tr(&item.target.name))),
                     Line::from(human(item.total.bytes)).right_aligned(),
                     Line::from(bar.fg(PINK)),
-                    Line::from(item.target.level.label().fg(color(item.target.level))),
+                    Line::from(tr(item.target.level.label()).fg(color(item.target.level))),
                 ])
             })
             .collect();
@@ -477,8 +479,8 @@ impl App {
             Constraint::Length(10),
         ];
         let table = Table::new(rows, widths)
-            .header(Row::new(["Lokasi", "Ukuran", "", "Tingkat"]).bold())
-            .block(panel("Temuan"))
+            .header(Row::new([tr("Lokasi"), tr("Ukuran"), "", tr("Tingkat")]).bold())
+            .block(panel(tr("Temuan")))
             .row_highlight_style(Style::new().bg(Color::Rgb(0x2A, 0x1B, 0x2B)));
         frame.render_stateful_widget(table, right, &mut self.table);
 
@@ -489,22 +491,25 @@ impl App {
             .map(|&i| {
                 let item = &self.items[i];
                 format!(
-                    "{}\n{} file, {} tidak terbaca",
+                    "{}\n{} {}, {} {}",
                     item.target.path.display(),
                     item.total.files,
-                    item.total.failed
+                    tr("file"),
+                    item.total.failed,
+                    tr("tidak terbaca")
                 )
             })
             .unwrap_or_default();
         let info = Paragraph::new(info)
-            .block(panel("Detail"))
+            .block(panel(tr("Detail")))
             .wrap(Wrap { trim: true });
         frame.render_widget(info, detail);
 
         let [status, buttons] =
             Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(bottom);
         let text = format!(
-            "Akan lega: {}   {}",
+            "{}: {}   {}",
+            tr("Akan lega"),
             human(self.selected_bytes()),
             self.status
         );
@@ -524,9 +529,17 @@ impl App {
         .areas(buttons);
         self.buttons = [first, second];
         for (label, area) in labels.into_iter().zip(self.buttons) {
-            frame.render_widget(Paragraph::new(format!(" {label}")).style(highlight), area);
+            frame.render_widget(
+                Paragraph::new(format!(" {}", tr(label))).style(highlight),
+                area,
+            );
         }
-        let hint = format!("  / cari: {}  [Q] Keluar", self.query);
+        let hint = format!(
+            "  / {}: {}  [L] ID/EN  [Q] {}",
+            tr("cari"),
+            self.query,
+            tr("Keluar")
+        );
         frame.render_widget(Paragraph::new(hint.dim()), help);
         if self.page != 0 {
             self.table_area = middle.union(detail);
@@ -545,21 +558,29 @@ impl App {
             );
             let what = match action {
                 Action::Clean => format!(
-                    "{} akan dihapus PERMANEN.\nTutup browser dulu.",
-                    human(self.selected_bytes())
+                    "{} {}\n{}",
+                    human(self.selected_bytes()),
+                    tr("akan dihapus PERMANEN."),
+                    tr("Tutup browser dulu.")
                 ),
-                Action::Purge(path) => format!("Hapus PERMANEN sesi:\n{}", path.display()),
-                Action::Quarantine(path) => format!("Pindahkan ke karantina:\n{}", path.display()),
+                Action::Purge(path) => {
+                    format!("{}:\n{}", tr("Hapus PERMANEN sesi"), path.display())
+                }
+                Action::Quarantine(path) => {
+                    format!("{}:\n{}", tr("Pindahkan ke karantina"), path.display())
+                }
             };
             let text = format!(
-                "{what}\n\nKetik {} lalu Enter (Esc batal): {typed}",
-                action.word()
+                "{what}\n\n{} {} {}: {typed}",
+                tr("Ketik"),
+                action.word(),
+                tr("lalu Enter (Esc batal)")
             );
             frame.render_widget(Clear, popup);
             frame.render_widget(
                 Paragraph::new(text)
                     .style(base)
-                    .block(panel("Konfirmasi"))
+                    .block(panel(tr("Konfirmasi")))
                     .wrap(Wrap { trim: true }),
                 popup,
             );
