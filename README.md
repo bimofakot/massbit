@@ -13,7 +13,10 @@ Pembersih sampah penyimpanan untuk Windows 10/11 (64-bit), dibuat oleh **massbim
 - Laporan HTML yang mudah dipahami
 - Bahasa Indonesia dan Inggris
 
-## Perintah (sementara, sebelum ada tampilan)
+## Tampilan
+Jalankan tanpa opsi untuk membuka tampilan interaktif.
+
+## Perintah
 | Perintah | Fungsi |
 |---|---|
 | `--bersihkan` | Hapus permanen kategori Aman, lalu buat laporan. Opsi: `--teknisi`, `--konsumen` |

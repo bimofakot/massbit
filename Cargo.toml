@@ -9,3 +9,4 @@ repository = "https://github.com/bimofakot/massbit"
 publish = false
 
 [dependencies]
+ratatui = "0.29"
