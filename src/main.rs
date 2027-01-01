@@ -6,13 +6,22 @@ mod full;
 mod report;
 mod scan;
 mod tui;
+mod window;
 
 use std::env;
 use std::path::PathBuf;
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.is_empty() {
+    let terminal = args.first().is_some_and(|a| a == "--terminal");
+    if args.is_empty() || terminal {
+        // Jika jendela gagal dibuka (misalnya driver grafis), pakai terminal.
+        if !terminal {
+            match window::run() {
+                Ok(()) => return,
+                Err(error) => println!("Jendela gagal dibuka: {error}"),
+            }
+        }
         if let Err(error) = tui::run() {
             println!("Tampilan gagal dibuka: {error}");
         }
