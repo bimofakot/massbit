@@ -3,15 +3,67 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
+env:
+  CARGO_TERM_COLOR: never
 jobs:
   check:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v5
-      - run: rustup component add rustfmt clippy
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
-      - run: cargo build --release
+      - name: Siapkan toolchain
+        id: setup
+        continue-on-error: true
+        run: rustup component add rustfmt clippy 2>&1 | tee setup.log
+      - name: Format
+        id: fmt
+        continue-on-error: true
+        run: cargo fmt --check 2>&1 | tee fmt.log
+      - name: Clippy
+        id: clippy
+        continue-on-error: true
+        run: cargo clippy --all-targets --keep-going -- -D warnings 2>&1 | tee clippy.log
+      - name: Test
+        id: test
+        continue-on-error: true
+        run: cargo test --no-fail-fast 2>&1 | tee test.log
+      - name: Build
+        id: build
+        continue-on-error: true
+        run: cargo build --release 2>&1 | tee build.log
+      - name: Rangkuman
+        if: always()
+        env:
+          RESULTS: >-
+            setup:${{ steps.setup.outcome }}
+            fmt:${{ steps.fmt.outcome }}
+            clippy:${{ steps.clippy.outcome }}
+            test:${{ steps.test.outcome }}
+            build:${{ steps.build.outcome }}
+        run: |
+          failed=0
+          {
+            echo "## Hasil CI Massbit"
+            echo "Commit ${GITHUB_SHA::7}, $(rustc --version)"
+            echo
+            for item in $RESULTS; do echo "- ${item%%:*}: ${item#*:}"; done
+            for item in $RESULTS; do
+              name=${item%%:*}
+              if [ "${item#*:}" != "success" ]; then
+                echo
+                echo "### Error: $name"
+                echo '~~~text'
+                tail -n 150 "$name.log" 2>/dev/null || echo "(tidak ada log)"
+                echo '~~~'
+              fi
+            done
+          } > report.md
+          for item in $RESULTS; do [ "${item#*:}" = "success" ] || failed=1; done
+          # Blok kode di summary punya tombol salin.
+          { echo '````markdown'; cat report.md; echo '````'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $failed

@@ -1,5 +1,6 @@
 //! Massbit: pembersih sampah penyimpanan untuk Windows.
 
+mod full;
 mod scan;
 
 use std::env;
@@ -19,12 +20,16 @@ fn main() {
     let mut safe = 0;
     let mut careful = 0;
     let mut failed = 0;
-    let targets = scan::known_targets(&PathBuf::from(local), &PathBuf::from(windows), &drives);
+    let local = PathBuf::from(local);
+    let mut targets = scan::known_targets(&local, &PathBuf::from(windows), &drives);
+    if let Some(home) = env::var_os("USERPROFILE") {
+        targets.extend(scan::dev_targets(&local, &PathBuf::from(home)));
+    }
     for t in targets {
         let result = scan::measure(&t);
         match t.level {
             scan::Level::Aman => safe += result.bytes,
-            scan::Level::HatiHati => careful += result.bytes,
+            _ => careful += result.bytes,
         }
         failed += result.failed;
         println!(
@@ -41,4 +46,41 @@ fn main() {
     if failed > 0 {
         println!("{failed} item tidak bisa dibaca. Sebagian butuh hak Administrator.");
     }
+
+    let args: Vec<String> = env::args().skip(1).collect();
+    let find_duplicates = args.iter().any(|a| a == "--ganda");
+    if find_duplicates || args.iter().any(|a| a == "--penuh") {
+        scan_drives(&drives, find_duplicates);
+    } else {
+        println!("\nTambahkan --penuh (file besar) atau --ganda (file besar dan ganda).");
+    }
+}
+
+fn scan_drives(drives: &[PathBuf], find_duplicates: bool) {
+    println!("\nMemindai seluruh drive, bisa lama di HDD. Ctrl+C untuk batal.");
+    let mut walk = full::Walk::default();
+    for drive in drives.iter().filter(|d| d.exists()) {
+        full::walk(drive, &mut walk);
+    }
+
+    println!("\n30 file terbesar (minimal {}):", scan::human(full::BIG));
+    for (size, path) in full::biggest(&walk.files, 30) {
+        println!(
+            "{:>10}  [{}] {}",
+            scan::human(*size),
+            full::level_of(path).label(),
+            path.display()
+        );
+    }
+
+    if find_duplicates {
+        println!("\nMencari file ganda...");
+        for (size, group) in full::duplicates(&walk.files).into_iter().take(30) {
+            println!("\n{} x {} file:", scan::human(size), group.len());
+            for path in group {
+                println!("    {}", path.display());
+            }
+        }
+    }
+    println!("\n{} item tidak bisa dibaca.", walk.failed);
 }
