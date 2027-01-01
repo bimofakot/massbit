@@ -5,6 +5,8 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/), ve
 ## [Unreleased]
 
 ### Added
+- Bersihkan kategori aman (`--bersihkan`) dengan konfirmasi dan laporan HTML.
+- Karantina, pemulihan, dan pengosongan karantina.
 - Cache alat developer (npm, pip, Cargo, Gradle).
 - Pemindaian penuh: file besar (`--penuh`) dan file ganda (`--ganda`).
 - Tingkat Risiko tinggi dan Terkunci.
