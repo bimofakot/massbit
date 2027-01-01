@@ -76,7 +76,7 @@ pub fn walk(root: &Path, out: &mut Walk) {
                 stack.push(entry.path());
             } else if meta.is_file() && !is_cloud(&meta) {
                 out.files.push((meta.len(), entry.path()));
-                if out.files.len() % 50_000 == 0 {
+                if out.files.len().is_multiple_of(50_000) {
                     eprintln!("... {} file dibaca", out.files.len());
                 }
             }
@@ -86,7 +86,7 @@ pub fn walk(root: &Path, out: &mut Walk) {
 
 pub fn biggest(files: &[(u64, PathBuf)], limit: usize) -> Vec<&(u64, PathBuf)> {
     let mut big: Vec<_> = files.iter().filter(|f| f.0 >= BIG).collect();
-    big.sort_by(|a, b| b.0.cmp(&a.0));
+    big.sort_by_key(|f| std::cmp::Reverse(f.0));
     big.truncate(limit);
     big
 }
