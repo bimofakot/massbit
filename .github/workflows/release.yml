@@ -1,9 +1,11 @@
 name: Release
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: write
+concurrency: release
 env:
   CARGO_TERM_COLOR: never
 jobs:
@@ -14,22 +16,35 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
-      - name: Cocokkan tag dengan versi Cargo
+      - name: Cek versi baru
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME tidak sama dengan versi $version"; exit 1; }
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+          if gh release view "v$version" > /dev/null 2>&1; then
+            echo "Release v$version sudah ada, tidak ada yang dirilis." >> "$GITHUB_STEP_SUMMARY"
+          elif ! grep -qF "## [$version]" CHANGELOG.md; then
+            echo "CHANGELOG belum memuat versi $version" && exit 1
+          else
+            echo "NEW=true" >> "$GITHUB_ENV"
+          fi
       - name: Test
+        if: env.NEW == 'true'
         run: cargo test --locked
       - name: Build
+        if: env.NEW == 'true'
         run: cargo build --release --locked
       - name: SHA-256
+        if: env.NEW == 'true'
         run: |
           mkdir dist
           cp target/release/massbit.exe dist/
           cd dist && sha256sum massbit.exe > massbit.exe.sha256
           echo "HASH=$(cut -d' ' -f1 massbit.exe.sha256)" >> "$GITHUB_ENV"
       - name: Kirim ke VirusTotal
+        if: env.NEW == 'true'
         env:
           VT_API_KEY: ${{ secrets.VT_API_KEY }}
         run: |
@@ -39,11 +54,18 @@ jobs:
             curl --fail -sS -H "x-apikey: $VT_API_KEY" -F "file=@dist/massbit.exe" https://www.virustotal.com/api/v3/files > /dev/null
             echo "VT=https://www.virustotal.com/gui/file/$HASH" >> "$GITHUB_ENV"
           fi
-      - name: Buat draft release
+      - name: Buat tag dan release
+        if: env.NEW == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           awk -v v="$VERSION" '/^## \[/{p=index($0,"["v"]")>0; next} p' CHANGELOG.md > notes.md
           printf '\n**SHA-256:** `%s`\n\n**VirusTotal:** %s\n' "$HASH" "$VT" >> notes.md
-          gh release create "$GITHUB_REF_NAME" dist/massbit.exe dist/massbit.exe.sha256 \
-            --draft --verify-tag --title "Massbit $GITHUB_REF_NAME" --notes-file notes.md
+          if ! git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$TAG" -m "Massbit $TAG"
+            git push origin "$TAG"
+          fi
+          gh release create "$TAG" dist/massbit.exe dist/massbit.exe.sha256 \
+            --verify-tag --title "Massbit $TAG" --notes-file notes.md

@@ -7,7 +7,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/), ve
 ## [0.0.1] - 2027-01-01
 
 ### Added
-- Info Properties, ikon .exe, pemeriksaan `cargo audit`, dan rilis otomatis dari tag.
+- Info Properties, ikon .exe, pemeriksaan `cargo audit`, dan rilis dan tag otomatis saat versi baru masuk `main`.
 - Logo pembuka, animasi (matikan dengan `M`), ikon jendela, dan konsol tersembunyi.
 - Laporan HTML baru: info PC, karantina, saran, nama teknisi dan konsumen, dwibahasa.
 - Bahasa Indonesia dan Inggris di tampilan (tombol `L`), mengikuti bahasa Windows.
