@@ -31,6 +31,7 @@ impl Level {
     }
 }
 
+#[derive(Clone)]
 pub struct Target {
     pub level: Level,
     pub name: String,

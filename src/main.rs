@@ -5,12 +5,19 @@ mod commands;
 mod full;
 mod report;
 mod scan;
+mod tui;
 
 use std::env;
 use std::path::PathBuf;
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() {
+        if let Err(error) = tui::run() {
+            println!("Tampilan gagal dibuka: {error}");
+        }
+        return;
+    }
     if commands::run(&args) {
         return;
     }
