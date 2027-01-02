@@ -30,9 +30,20 @@ jobs:
           else
             echo "NEW=true" >> "$GITHUB_ENV"
           fi
-      - name: Test
+      - name: Format, clippy, dan test
         if: env.NEW == 'true'
-        run: cargo test --locked
+        run: |
+          rustup component add rustfmt clippy
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+      - uses: taiki-e/install-action@v2
+        if: env.NEW == 'true'
+        with:
+          tool: cargo-audit
+      - name: Audit
+        if: env.NEW == 'true'
+        run: cargo audit
       - name: Build
         if: env.NEW == 'true'
         run: cargo build --release --locked

@@ -4,6 +4,21 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/), ve
 
 ## [Unreleased]
 
+## [0.0.2] - 2027-01-02
+
+### Added
+- Jendela baru yang lebih halus: sakelar, kartu, dan bahasa santai.
+- Pilih per file sebelum dibersihkan; halaman File gede, Balikin file, dan Riwayat.
+- Cache alat developer bisa dibersihkan lewat karantina.
+
+### Changed
+- Recycle Bin dibaca lewat Windows; yang dipilih dihapus permanen.
+- Tidak ada yang tercentang otomatis setelah pindai.
+- Rilis hanya jalan jika format, clippy, test, dan audit lolos.
+
+### Removed
+- Jendela lama yang meniru terminal (mode `--terminal` tetap ada).
+
 ## [0.0.1] - 2027-01-01
 
 ### Added

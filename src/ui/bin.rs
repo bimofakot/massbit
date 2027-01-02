@@ -7,6 +7,7 @@ use trash::os_limited::{list, metadata, purge_all};
 use trash::{TrashItem, TrashItemSize};
 
 use crate::full;
+use crate::lang::tf;
 use crate::scan::human;
 
 /// Batas baris yang digambar agar tetap ringan.
@@ -70,15 +71,16 @@ pub fn rows(ui: &mut egui::Ui, entries: &mut [Entry]) {
         ui.horizontal(|ui| {
             let from = entry.item.original_parent.display().to_string();
             ui.checkbox(&mut entry.checked, entry.item.name.to_string_lossy())
-                .on_hover_text(format!("Asalnya dari {from}"));
+                .on_hover_text(tf!("Asalnya dari {}", "Originally in {}", from));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.weak(human(entry.bytes))
             });
         });
     }
     if entries.len() > SHOWN {
-        ui.weak(format!(
+        ui.weak(tf!(
             "Dan {} lainnya, ikut sakelar di atas.",
+            "And {} more, following the switch above.",
             entries.len() - SHOWN
         ));
     }

@@ -6,6 +6,7 @@ use eframe::egui::{self, RichText};
 
 use crate::clean;
 use crate::full;
+use crate::lang::{t, tf};
 use crate::report;
 use crate::scan::{human, Level};
 
@@ -49,7 +50,12 @@ pub fn quarantine(paths: Vec<PathBuf>) -> String {
             Err(_) => skipped += 1,
         }
     }
-    format!("{moved} file masuk Balikin file, {skipped} dilewati.")
+    tf!(
+        "{} file masuk Balikin file, {} dilewati.",
+        "{} files moved to Restore, {} skipped.",
+        moved,
+        skipped
+    )
 }
 
 pub fn picked(list: &[Entry]) -> Vec<PathBuf> {
@@ -68,7 +74,7 @@ pub fn show(ui: &mut egui::Ui, list: &mut [Entry]) {
                 !locked,
                 egui::Checkbox::new(&mut entry.checked, name.as_ref()),
             )
-            .on_disabled_hover_text("File sistem, dikunci.");
+            .on_disabled_hover_text(t("File sistem, dikunci.", "System file, locked."));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(human(entry.bytes));
             });

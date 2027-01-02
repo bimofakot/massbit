@@ -135,6 +135,31 @@ pub fn detect() {
 #[cfg(not(windows))]
 pub fn detect() {}
 
+pub fn english_on() -> bool {
+    ENGLISH.load(Ordering::Relaxed)
+}
+
+/// Teks jendela: Indonesia santai atau Inggris.
+pub fn t(id: &'static str, en: &'static str) -> &'static str {
+    if english_on() {
+        en
+    } else {
+        id
+    }
+}
+
+/// `format!` dwibahasa.
+macro_rules! tf {
+    ($id:literal, $en:literal $(, $arg:expr)* $(,)?) => {
+        if $crate::lang::english_on() {
+            format!($en $(, $arg)*)
+        } else {
+            format!($id $(, $arg)*)
+        }
+    };
+}
+pub(crate) use tf;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,4 +1,4 @@
-//! Jendela baru (masih uji coba): komponen egui asli, tanpa meniru terminal.
+//! Jendela Massbit dengan komponen egui asli.
 
 mod big;
 mod bin;
@@ -15,20 +15,39 @@ use eframe::egui::{self, collapsing_header::CollapsingState, Color32, RichText};
 
 use crate::clean;
 use crate::full;
+use crate::lang::{self, t, tf};
 use crate::report::{self, Report};
 use crate::scan::{self, human, Level, Target};
 
 /// Jumlah file terbesar yang ditampilkan per lokasi.
 const SHOWN: usize = 100;
 const PINK: Color32 = Color32::from_rgb(0xFF, 0x4F, 0xA3);
-const GROUPS: [(&str, &str); 4] = [
-    ("Sampah browser", "Tenang, akun tetap login"),
-    ("Sisa-sisa Windows", "File sementara dan bekas update"),
-    ("Recycle Bin", "Dihapus permanen, cek dulu"),
-    (
+/// (judul, title, catatan, note)
+const GROUPS: [[&str; 4]; 4] = [
+    [
+        "Sampah browser",
+        "Browser junk",
+        "Tenang, akun tetap login",
+        "You stay signed in",
+    ],
+    [
+        "Sisa-sisa Windows",
+        "Windows leftovers",
+        "File sementara dan bekas update",
+        "Temporary and update files",
+    ],
+    [
+        "Recycle Bin",
+        "Recycle Bin",
+        "Dihapus permanen, cek dulu",
+        "Deleted forever, check first",
+    ],
+    [
         "Sampah ngoding",
+        "Developer junk",
         "Dikarantina dulu, nanti bisa diunduh ulang",
-    ),
+        "Quarantined first, downloads again later",
+    ],
 ];
 
 const CARD: Color32 = Color32::from_rgb(0x1A, 0x1D, 0x26);
@@ -44,7 +63,12 @@ fn switch(ui: &mut egui::Ui, on: &mut bool, mixed: bool) -> egui::Response {
     }
     let enabled = ui.is_enabled();
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, *on, "Pilih semua")
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Checkbox,
+            enabled,
+            *on,
+            t("Pilih semua", "Select all"),
+        )
     });
     let t = ui.ctx().animate_value_with_time(
         response.id,
@@ -65,9 +89,12 @@ fn switch(ui: &mut egui::Ui, on: &mut bool, mixed: bool) -> egui::Response {
 
 fn badge(ui: &mut egui::Ui, safe: bool) {
     let (text, color) = if safe {
-        ("Aman", Color32::from_rgb(0x3D, 0xDC, 0x97))
+        (t("Aman", "Safe"), Color32::from_rgb(0x3D, 0xDC, 0x97))
     } else {
-        ("Cek dulu", Color32::from_rgb(0xFF, 0xC8, 0x57))
+        (
+            t("Cek dulu", "Check first"),
+            Color32::from_rgb(0xFF, 0xC8, 0x57),
+        )
     };
     ui.label(
         RichText::new(text)
@@ -90,10 +117,10 @@ fn sidebar(ui: &mut egui::Ui, page: &mut Page) {
     ui.label(RichText::new("◆ Massbit").color(PINK).size(20.0).strong());
     ui.add_space(20.0);
     for (target, name) in [
-        (Page::Clean, "Bersih-bersih"),
-        (Page::Big, "File gede"),
-        (Page::Restore, "Balikin file"),
-        (Page::History, "Riwayat"),
+        (Page::Clean, t("Bersih-bersih", "Clean up")),
+        (Page::Big, t("File gede", "Big files")),
+        (Page::Restore, t("Balikin file", "Restore")),
+        (Page::History, t("Riwayat", "History")),
     ] {
         if ui
             .selectable_label(*page == target, RichText::new(name).size(15.0))
@@ -174,7 +201,7 @@ impl Item {
         CollapsingState::load_with_default_open(ui.ctx(), id, false)
             .show_header(ui, |ui| {
                 let mut on = self.checked;
-                let check = egui::Checkbox::new(&mut on, &self.target.name)
+                let check = egui::Checkbox::new(&mut on, lang::tr(&self.target.name))
                     .indeterminate(self.checked && !self.keep.is_empty());
                 if ui
                     .add_enabled(safe, check)
@@ -192,7 +219,10 @@ impl Item {
 
     fn file_list(&mut self, ui: &mut egui::Ui, safe: bool) {
         if self.files.is_empty() {
-            ui.weak("Kosong, atau tidak bisa dibaca.");
+            ui.weak(t(
+                "Kosong, atau tidak bisa dibaca.",
+                "Empty, or cannot be read.",
+            ));
             return;
         }
         let mut changed = None;
@@ -213,8 +243,9 @@ impl Item {
             });
         }
         if self.files.len() > SHOWN {
-            ui.weak(format!(
+            ui.weak(tf!(
                 "Dan {} file kecil lainnya, ikut pilihan lokasi ini.",
+                "And {} smaller files, following this location.",
                 self.files.len() - SHOWN
             ));
         }
@@ -274,6 +305,8 @@ struct Window {
     sessions: Vec<restore::Session>,
     asking: Option<PathBuf>,
     bin: Vec<bin::Entry>,
+    technician: String,
+    customer: String,
 }
 
 fn group_of(name: &str) -> usize {
@@ -332,9 +365,10 @@ impl Window {
             .collect();
         let trashed = bin::selected(&self.bin);
         let trashed_bytes = bin::picked(&self.bin);
+        let (technician, customer) = (self.technician.clone(), self.customer.clone());
         let (sender, receiver) = mpsc::channel();
         self.receiver = Some(receiver);
-        self.status = "Lagi bersih-bersih...".into();
+        self.status = t("Lagi bersih-bersih...", "Cleaning up...").into();
         let ctx = ctx.clone();
         thread::spawn(move || {
             let free_before = report::free_space();
@@ -374,19 +408,25 @@ impl Window {
                 rows.push(("Recycle Bin".into(), row.0, row.1, row.2));
             }
             let report = Report {
-                technician: String::new(),
-                customer: String::new(),
+                technician,
+                customer,
                 rows,
                 free_before,
                 free_after: report::free_space(),
             };
             let text = match report.save() {
-                Ok(_) => format!(
+                Ok(_) => tf!(
                     "Beres! Lega {}, {} masuk Balikin file. Laporan disimpan.",
+                    "Done! Freed {}, {} moved to Restore. Report saved.",
                     human(freed),
                     human(held)
                 ),
-                Err(error) => format!("Lega {}, tapi laporan gagal: {error}", human(freed)),
+                Err(error) => tf!(
+                    "Lega {}, tapi laporan gagal: {}",
+                    "Freed {}, but the report failed: {}",
+                    human(freed),
+                    error
+                ),
             };
             let _ = sender.send(Message::Cleaned(text));
             ctx.request_repaint();
@@ -408,10 +448,18 @@ impl Window {
                 }),
                 Message::Bin(Ok(entries)) => self.bin = entries,
                 Message::Bin(Err(error)) => {
-                    self.status = format!("Recycle Bin tidak bisa dibaca: {error}");
+                    self.status = tf!(
+                        "Recycle Bin tidak bisa dibaca: {}",
+                        "Cannot read Recycle Bin: {}",
+                        error
+                    );
                 }
                 Message::Big(list) => {
-                    self.status = format!("{} file besar ditemukan.", list.len());
+                    self.status = tf!(
+                        "{} file besar ditemukan.",
+                        "{} big files found.",
+                        list.len()
+                    );
                     self.big = list;
                     return;
                 }
@@ -428,7 +476,8 @@ impl Window {
     }
 
     fn bin_card(&mut self, ui: &mut egui::Ui) {
-        let (title, note) = GROUPS[2];
+        let [title, title_en, note, note_en] = GROUPS[2];
+        let (title, note) = (t(title, title_en), t(note, note_en));
         let picked = self.bin.iter().filter(|e| e.checked).count();
         let card = egui::Frame::new()
             .fill(CARD)
@@ -466,13 +515,23 @@ impl Window {
 
     fn big_view(&mut self, ui: &mut egui::Ui, busy: bool) {
         let ctx = ui.ctx().clone();
-        ui.label(RichText::new("File gede").size(22.0).strong());
-        ui.weak("File di atas 100 MB. Yang dipilih dipindah ke Balikin file.");
+        ui.label(
+            RichText::new(t("File gede", "Big files"))
+                .size(22.0)
+                .strong(),
+        );
+        ui.weak(t(
+            "File di atas 100 MB. Yang dipilih dipindah ke Balikin file.",
+            "Files over 100 MB. Picked ones move to Restore.",
+        ));
         ui.horizontal(|ui| {
             if busy {
                 ui.spinner();
-                ui.label("Lagi nyari, bisa lama di HDD...");
-            } else if ui.button("Cari file gede").clicked() {
+                ui.label(t(
+                    "Lagi nyari, bisa lama di HDD...",
+                    "Searching, can be slow on a hard disk...",
+                ));
+            } else if ui.button(t("Cari file gede", "Find big files")).clicked() {
                 self.big_confirm = false;
                 self.background(&ctx, || Message::Big(big::scan()));
             }
@@ -490,18 +549,21 @@ impl Window {
             });
         ui.horizontal(|ui| {
             if self.big_confirm {
-                ui.label("Ini bisa jadi file pribadi. Sudah dicek?");
-                if ui.button("Sudah, pindahkan").clicked() {
+                ui.label(t(
+                    "Ini bisa jadi file pribadi. Sudah dicek?",
+                    "These may be personal files. Checked them?",
+                ));
+                if ui.button(t("Sudah, pindahkan", "Yes, move them")).clicked() {
                     self.big_confirm = false;
                     self.background(&ctx, move || Message::Cleaned(big::quarantine(paths)));
                 }
-                if ui.button("Nggak jadi").clicked() {
+                if ui.button(t("Nggak jadi", "Never mind")).clicked() {
                     self.big_confirm = false;
                 }
             } else if ui
                 .add_enabled(
                     !busy && !paths.is_empty(),
-                    egui::Button::new(format!("Karantina {} file", paths.len())),
+                    egui::Button::new(tf!("Karantina {} file", "Quarantine {} files", paths.len())),
                 )
                 .clicked()
             {
@@ -515,7 +577,7 @@ impl Window {
         full::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
         let (sender, receiver) = mpsc::channel();
         self.receiver = Some(receiver);
-        self.status = "Sebentar...".into();
+        self.status = t("Sebentar...", "One sec...").into();
         let ctx = ctx.clone();
         thread::spawn(move || {
             let _ = sender.send(job());
@@ -524,8 +586,15 @@ impl Window {
     }
 
     fn restore_view(&mut self, ui: &mut egui::Ui, busy: bool) {
-        ui.label(RichText::new("Balikin file").size(22.0).strong());
-        ui.weak("Ruang baru benar-benar lega setelah dihapus permanen.");
+        ui.label(
+            RichText::new(t("Balikin file", "Restore"))
+                .size(22.0)
+                .strong(),
+        );
+        ui.weak(t(
+            "Ruang baru benar-benar lega setelah dihapus permanen.",
+            "Space is only freed after permanent delete.",
+        ));
         if busy {
             ui.spinner();
         }
@@ -547,7 +616,7 @@ impl Window {
     fn run(&mut self, action: restore::Action, ctx: &egui::Context) {
         let (sender, receiver) = mpsc::channel();
         self.receiver = Some(receiver);
-        self.status = "Sebentar...".into();
+        self.status = t("Sebentar...", "One sec...").into();
         let ctx = ctx.clone();
         thread::spawn(move || {
             let text = match action {
@@ -556,13 +625,18 @@ impl Window {
                         if out.skipped == 0 {
                             let _ = clean::purge(&path);
                         }
-                        format!("{} file balik, {} dilewati.", out.files, out.skipped)
+                        tf!(
+                            "{} file balik, {} dilewati.",
+                            "{} files restored, {} skipped.",
+                            out.files,
+                            out.skipped
+                        )
                     }
-                    Err(error) => format!("Gagal balikin: {error}"),
+                    Err(error) => tf!("Gagal balikin: {}", "Restore failed: {}", error),
                 },
                 restore::Action::Purge(path) => match clean::purge(&path) {
-                    Ok(()) => "Sudah dihapus permanen.".into(),
-                    Err(error) => format!("Gagal hapus: {error}"),
+                    Ok(()) => t("Sudah dihapus permanen.", "Permanently deleted.").into(),
+                    Err(error) => tf!("Gagal hapus: {}", "Delete failed: {}", error),
                 },
             };
             let _ = sender.send(Message::Cleaned(text));
@@ -571,7 +645,8 @@ impl Window {
     }
 
     fn group(&mut self, ui: &mut egui::Ui, index: usize) {
-        let (title, note) = GROUPS[index];
+        let [title, title_en, note, note_en] = GROUPS[index];
+        let (title, note) = (t(title, title_en), t(note, note_en));
         if index == 2 {
             return self.bin_card(ui);
         }
@@ -658,6 +733,11 @@ impl eframe::App for Window {
             .show_inside(ui, |ui| {
                 let before = self.page;
                 sidebar(ui, &mut self.page);
+                ui.add_space(24.0);
+                if ui.button("ID / EN").clicked() {
+                    lang::toggle();
+                    self.status.clear();
+                }
                 if before != self.page {
                     self.confirm = false;
                     self.big_confirm = false;
@@ -676,7 +756,7 @@ impl eframe::App for Window {
                     Page::Restore => return self.restore_view(ui, busy),
                     Page::Big => return self.big_view(ui, busy),
                     Page::History => {
-                        ui.label(RichText::new("Riwayat").size(22.0).strong());
+                        ui.label(RichText::new(t("Riwayat", "History")).size(22.0).strong());
                         egui::ScrollArea::vertical()
                             .auto_shrink(false)
                             .show(ui, |ui| history::show(ui, &self.reports));
@@ -684,17 +764,30 @@ impl eframe::App for Window {
                     }
                     Page::Clean => {}
                 }
-                ui.weak("Total yang dipilih");
+                ui.weak(t("Total yang dipilih", "Selected total"));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(human(picked)).size(32.0).strong());
                     if busy {
                         ui.spinner();
-                    } else if ui.button("Cek lagi").clicked() {
+                    } else if ui.button(t("Cek lagi", "Scan again")).clicked() {
                         self.status.clear();
                         self.scan(&ctx);
                     }
                 });
                 ui.label(&self.status);
+                ui.collapsing(
+                    t("Nama di laporan (opsional)", "Names on report (optional)"),
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(t("Teknisi", "Technician"));
+                            ui.text_edit_singleline(&mut self.technician);
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(t("Konsumen", "Customer"));
+                            ui.text_edit_singleline(&mut self.customer);
+                        });
+                    },
+                );
                 let height = (ui.available_height() - 52.0).max(0.0);
                 egui::ScrollArea::vertical()
                     .max_height(height)
@@ -709,20 +802,26 @@ impl eframe::App for Window {
                 ui.horizontal(|ui| {
                     let size = egui::vec2(160.0, 36.0);
                     if self.confirm {
-                        ui.label("Yakin? Recycle Bin dan \"Aman\" dihapus permanen.");
-                        let yes = egui::Button::new("Yakin, sikat").fill(PINK).min_size(size);
+                        ui.label(t(
+                            "Yakin? Recycle Bin dan \"Aman\" dihapus permanen.",
+                            "Sure? Recycle Bin and \"Safe\" items are deleted forever.",
+                        ));
+                        let yes = egui::Button::new(t("Yakin, sikat", "Yes, do it"))
+                            .fill(PINK)
+                            .min_size(size);
                         if ui.add(yes).clicked() {
                             self.confirm = false;
                             self.clean(&ctx);
                         }
-                        if ui.button("Nggak jadi").clicked() {
+                        if ui.button(t("Nggak jadi", "Never mind")).clicked() {
                             self.confirm = false;
                         }
                     } else {
-                        let go =
-                            egui::Button::new(RichText::new("Gas bersihin").color(Color32::BLACK))
-                                .fill(PINK)
-                                .min_size(size);
+                        let go = egui::Button::new(
+                            RichText::new(t("Gas bersihin", "Clean it up")).color(Color32::BLACK),
+                        )
+                        .fill(PINK)
+                        .min_size(size);
                         if ui
                             .add_enabled(
                                 !busy && (picked > 0 || self.bin.iter().any(|e| e.checked)),
@@ -738,10 +837,51 @@ impl eframe::App for Window {
     }
 }
 
+/// Ikon berlian pink, digambar dari kode.
+fn icon() -> egui::IconData {
+    let mut rgba = Vec::with_capacity(64 * 64 * 4);
+    for y in 0..64i32 {
+        for x in 0..64i32 {
+            let alpha = if (x - 32).abs() + (y - 32).abs() < 30 {
+                255
+            } else {
+                0
+            };
+            rgba.extend([0xFF, 0x4F, 0xA3, alpha]);
+        }
+    }
+    egui::IconData {
+        rgba,
+        width: 64,
+        height: 64,
+    }
+}
+
+/// Tutup konsol hanya jika dibuka lewat klik dua kali (tidak dipakai proses lain).
+#[cfg(windows)]
+fn hide_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+        fn FreeConsole() -> i32;
+    }
+    let mut list = [0u32; 2];
+    // SAFETY: buffer berisi dua elemen sesuai jumlah yang diberikan.
+    unsafe {
+        if GetConsoleProcessList(list.as_mut_ptr(), 2) == 1 {
+            FreeConsole();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_console() {}
+
 pub fn run() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Massbit")
+            .with_icon(icon())
             .with_inner_size([880.0, 620.0])
             .with_min_inner_size([640.0, 440.0]),
         ..Default::default()
@@ -750,6 +890,7 @@ pub fn run() -> eframe::Result {
         "Massbit",
         options,
         Box::new(|creation| {
+            hide_console();
             style(&creation.egui_ctx);
             let mut window = Window::default();
             window.scan(&creation.egui_ctx);

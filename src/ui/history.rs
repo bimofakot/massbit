@@ -6,6 +6,7 @@ use std::process::Command;
 
 use eframe::egui;
 
+use crate::lang::t;
 use crate::report;
 
 /// Laporan terbaru di atas.
@@ -22,12 +23,12 @@ pub fn list() -> Vec<PathBuf> {
 
 pub fn show(ui: &mut egui::Ui, files: &[PathBuf]) {
     if files.is_empty() {
-        ui.weak("Belum ada laporan.");
+        ui.weak(t("Belum ada laporan.", "No reports yet."));
     }
     for path in files {
         ui.horizontal(|ui| {
             // Explorer membuka file HTML dengan browser bawaan.
-            if ui.button("Buka").clicked() {
+            if ui.button(t("Buka", "Open")).clicked() {
                 let _ = Command::new("explorer").arg(path).spawn();
             }
             ui.label(path.file_name().unwrap_or_default().to_string_lossy())

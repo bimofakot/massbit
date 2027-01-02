@@ -7,6 +7,7 @@ use eframe::egui::{self, RichText};
 
 use crate::clean;
 use crate::full;
+use crate::lang::t;
 use crate::scan::human;
 
 pub struct Session {
@@ -45,7 +46,10 @@ pub fn sessions() -> Vec<Session> {
 pub fn show(ui: &mut egui::Ui, list: &[Session], asking: &mut Option<PathBuf>) -> Option<Action> {
     let mut action = None;
     if list.is_empty() {
-        ui.weak("Belum ada file yang dikarantina.");
+        ui.weak(t(
+            "Belum ada file yang dikarantina.",
+            "Nothing in quarantine yet.",
+        ));
     }
     for session in list {
         egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -57,22 +61,29 @@ pub fn show(ui: &mut egui::Ui, list: &[Session], asking: &mut Option<PathBuf>) -
                 .to_string_lossy();
             ui.label(RichText::new(name).strong())
                 .on_hover_text(session.path.display().to_string());
-            ui.weak(format!("{} file, {}", session.files, human(session.bytes)));
+            ui.weak(format!(
+                "{} file(s), {}",
+                session.files,
+                human(session.bytes)
+            ));
             ui.horizontal(|ui| {
                 if asking.as_ref() == Some(&session.path) {
-                    ui.label("Yakin? Nggak bisa dibalikin lagi.");
-                    if ui.button("Yakin, hapus").clicked() {
+                    ui.label(t(
+                        "Yakin? Nggak bisa dibalikin lagi.",
+                        "Sure? This cannot be undone.",
+                    ));
+                    if ui.button(t("Yakin, hapus", "Yes, delete")).clicked() {
                         action = Some(Action::Purge(session.path.clone()));
                         *asking = None;
                     }
-                    if ui.button("Nggak jadi").clicked() {
+                    if ui.button(t("Nggak jadi", "Never mind")).clicked() {
                         *asking = None;
                     }
                 } else {
-                    if ui.button("Balikin").clicked() {
+                    if ui.button(t("Balikin", "Restore")).clicked() {
                         action = Some(Action::Restore(session.path.clone()));
                     }
-                    if ui.button("Hapus permanen").clicked() {
+                    if ui.button(t("Hapus permanen", "Delete forever")).clicked() {
                         *asking = Some(session.path.clone());
                     }
                 }
