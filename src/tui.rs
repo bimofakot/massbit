@@ -36,7 +36,7 @@ const GROUPS: [&str; 6] = [
     "Developer",
     "Recycle Bin",
 ];
-const TABS: [&str; 4] = ["Bersihkan", "Karantina", "Laporan", "File besar"];
+const TABS: [&str; 3] = ["Bersihkan", "Karantina", "Laporan"];
 const LOGO: [&str; 5] = [
     "█▄ ▄█  ▄▀▄  ▄▀▀  ▄▀▀  ██▄  █  ▀█▀",
     "█ ▀ █  █▀█  ▀▀▄  ▀▀▄  █▄█  █   █ ",
@@ -57,13 +57,11 @@ pub enum Message {
     Found(Target, Total),
     Scanned,
     Cleaned(String),
-    Listed(Vec<pages::Entry>),
 }
 
 enum Action {
     Clean,
     Purge(PathBuf),
-    Quarantine(PathBuf),
 }
 
 impl Action {
@@ -95,7 +93,7 @@ pub struct App {
     born: Option<Instant>,
     still: bool,
     searching: bool,
-    tab_areas: [Rect; 4],
+    tab_areas: [Rect; 3],
     group_area: Rect,
     table_area: Rect,
     buttons: [Rect; 2],
@@ -191,14 +189,6 @@ impl App {
         let result = match action {
             Action::Clean => return self.start_clean(sender),
             Action::Purge(path) => clean::purge(&path),
-            Action::Quarantine(path) => {
-                let session = clean::drive_root(&path)
-                    .join(clean::FOLDER)
-                    .join(report::now().1);
-                clean::quarantine(&path, &session).map(|_| {
-                    self.pages.files.retain(|e| e.path.exists());
-                })
-            }
         };
         self.status = match result {
             Ok(()) => tr("Berhasil.").into(),
@@ -264,11 +254,6 @@ impl App {
                     if self.status == tr("Memindai...") {
                         self.status = tr("Pemindaian selesai.").into();
                     }
-                }
-                Message::Listed(files) => {
-                    self.busy = false;
-                    self.status = format!("{} {}.", files.len(), tr("file ditampilkan"));
-                    self.pages.files = files;
                 }
                 Message::Cleaned(text) => {
                     self.start_scan(sender);
@@ -382,10 +367,10 @@ impl App {
                 self.searching = true;
                 return;
             }
-            KeyCode::Char(c @ '1'..='4') => {
+            KeyCode::Char(c @ '1'..='3') => {
                 return self.open_page(c as usize - '1' as usize);
             }
-            _ if self.page != 0 => return self.page_key(key.code, sender),
+            _ if self.page != 0 => return self.page_key(key.code),
             _ => {}
         }
         let group = self.group.selected().unwrap_or(0);
@@ -418,7 +403,6 @@ impl App {
                         (0, _) => KeyCode::Char('b'),
                         (1, 0) | (2, 0) => KeyCode::Enter,
                         (2, _) => KeyCode::Char('r'),
-                        (3, 0) => KeyCode::Char('p'),
                         _ => KeyCode::Char('h'),
                     };
                     self.key(code.into(), sender);
@@ -502,7 +486,7 @@ impl App {
         let [brand, tabs] =
             Layout::horizontal([Constraint::Length(20), Constraint::Min(0)]).areas(top);
         frame.render_widget(Paragraph::new(title.fg(PINK).bold()), brand);
-        let cells: [Rect; 4] = Layout::horizontal([Constraint::Length(15); 4]).areas(tabs);
+        let cells: [Rect; 3] = Layout::horizontal([Constraint::Length(15); 3]).areas(tabs);
         self.tab_areas = cells.map(|r| Rect { height: 1, ..r });
         for (i, name) in TABS.iter().enumerate() {
             let text = Paragraph::new(format!(" {} {} ", i + 1, tr(name)));
@@ -611,8 +595,7 @@ impl App {
         let labels = match self.page {
             0 => ["[P] Pindai", "[B] Bersihkan"],
             1 => ["[Enter] Pulihkan", "[H] Hapus"],
-            2 => ["[Enter] Buka", "[R] Muat ulang"],
-            _ => ["[P] File besar", "[H] Karantina"],
+            _ => ["[Enter] Buka", "[R] Muat ulang"],
         };
         let [first, _, second, help] = Layout::horizontal([
             Constraint::Length(20),
@@ -659,9 +642,6 @@ impl App {
                 ),
                 Action::Purge(path) => {
                     format!("{}:\n{}", tr("Hapus PERMANEN sesi"), path.display())
-                }
-                Action::Quarantine(path) => {
-                    format!("{}:\n{}", tr("Pindahkan ke karantina"), path.display())
                 }
             };
             let text = format!(

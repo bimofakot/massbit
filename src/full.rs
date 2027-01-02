@@ -1,10 +1,6 @@
-//! Pemindaian penuh: file besar dan file ganda. Hanya membaca.
+//! Penelusuran isi folder. Hanya membaca.
 
-use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
-use std::fs::{self, File, Metadata};
-use std::hash::Hasher;
-use std::io::{self, Read};
+use std::fs::{self, Metadata};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -12,9 +8,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub static CANCEL: AtomicBool = AtomicBool::new(false);
 
 use crate::scan::Level;
-
-pub const BIG: u64 = 100 * 1024 * 1024;
-const MIN_DUPLICATE: u64 = 1024 * 1024;
 
 #[derive(Debug, Default)]
 pub struct Walk {
@@ -91,57 +84,6 @@ pub fn walk(root: &Path, out: &mut Walk) {
     }
 }
 
-pub fn biggest(files: &[(u64, PathBuf)], limit: usize) -> Vec<&(u64, PathBuf)> {
-    let mut big: Vec<_> = files.iter().filter(|f| f.0 >= BIG).collect();
-    big.sort_by_key(|f| std::cmp::Reverse(f.0));
-    big.truncate(limit);
-    big
-}
-
-fn hash(path: &Path, limit: u64) -> io::Result<u64> {
-    let mut file = File::open(path)?.take(limit);
-    let mut buffer = vec![0u8; 64 * 1024];
-    let mut hasher = DefaultHasher::new();
-    loop {
-        let n = file.read(&mut buffer)?;
-        if n == 0 {
-            return Ok(hasher.finish());
-        }
-        hasher.write(&buffer[..n]);
-    }
-}
-
-fn split_by_hash(group: Vec<PathBuf>, limit: u64) -> Vec<Vec<PathBuf>> {
-    let mut map: HashMap<u64, Vec<PathBuf>> = HashMap::new();
-    for path in group {
-        if let Ok(h) = hash(&path, limit) {
-            map.entry(h).or_default().push(path);
-        }
-    }
-    map.into_values().filter(|g| g.len() > 1).collect()
-}
-
-/// Kelompok file yang isinya sama, di luar folder terkunci.
-/// Sebelum menghapus (tahap 2), isi wajib dicocokkan lagi byte demi byte.
-pub fn duplicates(files: &[(u64, PathBuf)]) -> Vec<(u64, Vec<PathBuf>)> {
-    let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
-    for (size, path) in files {
-        if *size >= MIN_DUPLICATE && level_of(path) != Level::Terkunci {
-            by_size.entry(*size).or_default().push(path.clone());
-        }
-    }
-    let mut result = Vec::new();
-    for (size, group) in by_size.into_iter().filter(|(_, g)| g.len() > 1) {
-        for partial in split_by_hash(group, 64 * 1024) {
-            for full in split_by_hash(partial, u64::MAX) {
-                result.push((size, full));
-            }
-        }
-    }
-    result.sort_by_key(|(size, g)| std::cmp::Reverse(size * (g.len() as u64 - 1)));
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,24 +99,5 @@ mod tests {
             level_of(Path::new("/Users/a/windows/foto.jpg")),
             Level::RisikoTinggi
         );
-    }
-
-    #[test]
-    fn menemukan_file_ganda() {
-        let root = std::env::temp_dir().join(format!("massbit-ganda-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
-        let size = MIN_DUPLICATE as usize;
-        fs::write(root.join("a"), vec![1u8; size]).unwrap();
-        fs::write(root.join("b"), vec![1u8; size]).unwrap();
-        fs::write(root.join("c"), vec![2u8; size]).unwrap();
-
-        let mut out = Walk::default();
-        walk(&root, &mut out);
-        // Folder sementara di Windows ada di bawah Users, jadi tidak terkunci.
-        let groups = duplicates(&out.files);
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].1.len(), 2);
-
-        fs::remove_dir_all(root).unwrap();
     }
 }

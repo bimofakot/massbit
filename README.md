@@ -33,7 +33,7 @@ Jalankan tanpa opsi untuk membuka jendela Massbit, atau `--terminal` untuk tampi
 |---|---|
 | Aman | Dihapus permanen |
 | Recycle Bin | Dihapus permanen |
-| Cache developer dan File gede | Dikarantina, bisa dipulihkan di **Balikin file** |
+| Cache developer | Dikarantina, bisa dipulihkan di **Balikin file** |
 
 ## Perintah
 | Perintah | Fungsi |

@@ -4,6 +4,12 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/), ve
 
 ## [Unreleased]
 
+### Changed
+- Pemindaian lebih ringan: tiap lokasi sampah cukup dibaca sekali.
+
+### Removed
+- Halaman File gede, tab File besar di terminal, serta opsi `--penuh` dan `--ganda`. Massbit fokus membersihkan sampah, bukan menyisir seluruh disk.
+
 ## [0.0.2] - 2027-01-02
 
 ### Added

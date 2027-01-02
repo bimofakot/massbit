@@ -1,6 +1,5 @@
 //! Jendela Massbit dengan komponen egui asli.
 
-mod big;
 mod bin;
 mod history;
 mod restore;
@@ -108,7 +107,6 @@ fn badge(ui: &mut egui::Ui, safe: bool) {
 enum Page {
     #[default]
     Clean,
-    Big,
     Restore,
     History,
 }
@@ -118,7 +116,6 @@ fn sidebar(ui: &mut egui::Ui, page: &mut Page) {
     ui.add_space(20.0);
     for (target, name) in [
         (Page::Clean, t("Bersih-bersih", "Clean up")),
-        (Page::Big, t("File gede", "Big files")),
         (Page::Restore, t("Balikin file", "Restore")),
         (Page::History, t("Riwayat", "History")),
     ] {
@@ -268,7 +265,7 @@ impl Item {
 }
 
 /// Daftar file di sebuah lokasi, mengikuti aturan awalan nama yang sama dengan pembersih.
-fn list_files(target: &Target) -> Vec<(u64, PathBuf)> {
+fn list_files(target: &Target) -> (u64, Vec<(u64, PathBuf)>) {
     let mut walk = full::Walk::default();
     if matches!(target.level, Level::Aman | Level::HatiHati) {
         full::walk(&target.path, &mut walk);
@@ -279,15 +276,15 @@ fn list_files(target: &Target) -> Vec<(u64, PathBuf)> {
             path.parent() == Some(target.path.as_path()) && name.starts_with(prefix)
         });
     }
+    let bytes = walk.files.iter().map(|f| f.0).sum();
     walk.files.retain(|(_, p)| !p.ends_with("desktop.ini"));
     walk.files.sort_by_key(|f| std::cmp::Reverse(f.0));
-    walk.files
+    (bytes, walk.files)
 }
 
 enum Message {
     Found(Target, u64, Vec<(u64, PathBuf)>),
     Bin(Result<Vec<bin::Entry>, String>),
-    Big(Vec<big::Entry>),
     Scanned,
     Cleaned(String),
 }
@@ -299,8 +296,6 @@ struct Window {
     confirm: bool,
     status: String,
     page: Page,
-    big: Vec<big::Entry>,
-    big_confirm: bool,
     reports: Vec<PathBuf>,
     sessions: Vec<restore::Session>,
     asking: Option<PathBuf>,
@@ -344,8 +339,7 @@ impl Window {
                 // Recycle Bin dibaca lewat Windows, bukan sebagai folder biasa.
                 targets.retain(|t| !t.name.starts_with("Recycle"));
                 for target in targets {
-                    let bytes = scan::measure(&target).bytes;
-                    let files = list_files(&target);
+                    let (bytes, files) = list_files(&target);
                     let _ = sender.send(Message::Found(target, bytes, files));
                     ctx.request_repaint();
                 }
@@ -454,20 +448,10 @@ impl Window {
                         error
                     );
                 }
-                Message::Big(list) => {
-                    self.status = tf!(
-                        "{} file besar ditemukan.",
-                        "{} big files found.",
-                        list.len()
-                    );
-                    self.big = list;
-                    return;
-                }
                 Message::Scanned => return,
                 Message::Cleaned(text) => {
                     self.status = text;
                     self.sessions = restore::sessions();
-                    self.big.clear();
                     return self.scan(ctx);
                 }
             }
@@ -511,78 +495,6 @@ impl Window {
                 .body(|ui| bin::rows(ui, &mut self.bin));
         });
         ui.add_space(2.0);
-    }
-
-    fn big_view(&mut self, ui: &mut egui::Ui, busy: bool) {
-        let ctx = ui.ctx().clone();
-        ui.label(
-            RichText::new(t("File gede", "Big files"))
-                .size(22.0)
-                .strong(),
-        );
-        ui.weak(t(
-            "File di atas 100 MB. Yang dipilih dipindah ke Balikin file.",
-            "Files over 100 MB. Picked ones move to Restore.",
-        ));
-        ui.horizontal(|ui| {
-            if busy {
-                ui.spinner();
-                ui.label(t(
-                    "Lagi nyari, bisa lama di HDD...",
-                    "Searching, can be slow on a hard disk...",
-                ));
-            } else if ui.button(t("Cari file gede", "Find big files")).clicked() {
-                self.big_confirm = false;
-                self.background(&ctx, || Message::Big(big::scan()));
-            }
-        });
-        ui.label(&self.status);
-        let paths = big::picked(&self.big);
-        let height = (ui.available_height() - 52.0).max(0.0);
-        egui::ScrollArea::vertical()
-            .max_height(height)
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                ui.add_enabled_ui(!busy && !self.big_confirm, |ui| {
-                    big::show(ui, &mut self.big)
-                });
-            });
-        ui.horizontal(|ui| {
-            if self.big_confirm {
-                ui.label(t(
-                    "Ini bisa jadi file pribadi. Sudah dicek?",
-                    "These may be personal files. Checked them?",
-                ));
-                if ui.button(t("Sudah, pindahkan", "Yes, move them")).clicked() {
-                    self.big_confirm = false;
-                    self.background(&ctx, move || Message::Cleaned(big::quarantine(paths)));
-                }
-                if ui.button(t("Nggak jadi", "Never mind")).clicked() {
-                    self.big_confirm = false;
-                }
-            } else if ui
-                .add_enabled(
-                    !busy && !paths.is_empty(),
-                    egui::Button::new(tf!("Karantina {} file", "Quarantine {} files", paths.len())),
-                )
-                .clicked()
-            {
-                self.big_confirm = true;
-            }
-        });
-    }
-
-    /// Menjalankan pekerjaan berat di luar jendela agar tetap halus.
-    fn background(&mut self, ctx: &egui::Context, job: impl FnOnce() -> Message + Send + 'static) {
-        full::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
-        let (sender, receiver) = mpsc::channel();
-        self.receiver = Some(receiver);
-        self.status = t("Sebentar...", "One sec...").into();
-        let ctx = ctx.clone();
-        thread::spawn(move || {
-            let _ = sender.send(job());
-            ctx.request_repaint();
-        });
     }
 
     fn restore_view(&mut self, ui: &mut egui::Ui, busy: bool) {
@@ -740,7 +652,6 @@ impl eframe::App for Window {
                 }
                 if before != self.page {
                     self.confirm = false;
-                    self.big_confirm = false;
                     match self.page {
                         Page::Restore => self.sessions = restore::sessions(),
                         Page::History => self.reports = history::list(),
@@ -754,7 +665,6 @@ impl eframe::App for Window {
             .show_inside(ui, |ui| {
                 match self.page {
                     Page::Restore => return self.restore_view(ui, busy),
-                    Page::Big => return self.big_view(ui, busy),
                     Page::History => {
                         ui.label(RichText::new(t("Riwayat", "History")).size(22.0).strong());
                         egui::ScrollArea::vertical()
