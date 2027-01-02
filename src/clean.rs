@@ -1,5 +1,6 @@
 //! Hapus kategori aman, karantina, dan pemulihan.
 
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
@@ -33,6 +34,11 @@ fn is_recent(path: &Path) -> bool {
 /// Hapus permanen isi lokasi berlevel Aman. Folder dibiarkan.
 /// `keep_recent` melewati file yang berubah dalam 24 jam terakhir.
 pub fn delete_safe(target: &Target, keep_recent: bool) -> Outcome {
+    delete_safe_except(target, keep_recent, &HashSet::new())
+}
+
+/// Sama seperti `delete_safe`, tetapi file di `keep` tidak disentuh.
+pub fn delete_safe_except(target: &Target, keep_recent: bool, keep: &HashSet<PathBuf>) -> Outcome {
     let mut out = Outcome::default();
     if target.level != Level::Aman || !is_real_dir(&target.path) {
         return out;
@@ -41,6 +47,9 @@ pub fn delete_safe(target: &Target, keep_recent: bool) -> Outcome {
     full::walk(&target.path, &mut walk);
     out.skipped = walk.failed;
     for (size, path) in walk.files {
+        if keep.contains(&path) {
+            continue;
+        }
         if let Some(prefix) = target.prefix {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             if path.parent() != Some(target.path.as_path()) || !name.starts_with(prefix) {
