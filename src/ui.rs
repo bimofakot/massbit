@@ -1,5 +1,6 @@
 //! Jendela baru (masih uji coba): komponen egui asli, tanpa meniru terminal.
 
+use std::collections::HashSet;
 use std::env;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
@@ -8,9 +9,12 @@ use std::thread;
 use eframe::egui::{self, collapsing_header::CollapsingState, Color32, RichText};
 
 use crate::clean;
+use crate::full;
 use crate::report::{self, Report};
 use crate::scan::{self, human, Level, Target};
 
+/// Jumlah file terbesar yang ditampilkan per lokasi.
+const SHOWN: usize = 100;
 const PINK: Color32 = Color32::from_rgb(0xFF, 0x4F, 0xA3);
 const GROUPS: [(&str, &str); 4] = [
     ("Sampah browser", "Tenang, akun tetap login"),
@@ -99,10 +103,119 @@ struct Item {
     target: Target,
     bytes: u64,
     checked: bool,
+    /// Semua file di lokasi ini, dari yang terbesar.
+    files: Vec<(u64, PathBuf)>,
+    /// File yang tidak ingin dihapus.
+    keep: HashSet<PathBuf>,
+}
+
+impl Item {
+    fn picked(&self) -> u64 {
+        if !self.checked {
+            return 0;
+        }
+        let kept: u64 = self
+            .files
+            .iter()
+            .filter(|(_, path)| self.keep.contains(path))
+            .map(|(size, _)| size)
+            .sum();
+        self.bytes.saturating_sub(kept)
+    }
+
+    fn choose(&mut self, on: bool) {
+        self.checked = on && self.target.level == Level::Aman;
+        self.keep.clear();
+    }
+
+    fn row(&mut self, ui: &mut egui::Ui) {
+        let safe = self.target.level == Level::Aman;
+        let id = ui
+            .make_persistent_id(&self.target.path)
+            .with(&self.target.name);
+        CollapsingState::load_with_default_open(ui.ctx(), id, false)
+            .show_header(ui, |ui| {
+                let mut on = self.checked;
+                let check = egui::Checkbox::new(&mut on, &self.target.name)
+                    .indeterminate(self.checked && !self.keep.is_empty());
+                if ui
+                    .add_enabled(safe, check)
+                    .on_hover_text(self.target.path.display().to_string())
+                    .changed()
+                {
+                    self.choose(on);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(human(self.bytes))
+                });
+            })
+            .body(|ui| self.file_list(ui, safe));
+    }
+
+    fn file_list(&mut self, ui: &mut egui::Ui, safe: bool) {
+        if self.files.is_empty() {
+            ui.weak("Kosong, atau tidak bisa dibaca.");
+            return;
+        }
+        let mut changed = None;
+        for (size, path) in self.files.iter().take(SHOWN) {
+            let mut on = self.checked && !self.keep.contains(path);
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(safe, egui::Checkbox::new(&mut on, name.as_ref()))
+                    .on_hover_text(path.display().to_string())
+                    .changed()
+                {
+                    changed = Some((path.clone(), on));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.weak(human(*size))
+                });
+            });
+        }
+        if self.files.len() > SHOWN {
+            ui.weak(format!(
+                "Dan {} file kecil lainnya, ikut pilihan lokasi ini.",
+                self.files.len() - SHOWN
+            ));
+        }
+        if let Some((path, on)) = changed {
+            if !on {
+                self.keep.insert(path);
+            } else {
+                // Lokasi belum dipilih: hanya file ini yang ikut dihapus.
+                if !self.checked {
+                    self.checked = true;
+                    self.keep = self.files.iter().map(|(_, p)| p.clone()).collect();
+                }
+                self.keep.remove(&path);
+            }
+            if self.files.iter().all(|(_, p)| self.keep.contains(p)) {
+                self.choose(false);
+            }
+        }
+    }
+}
+
+/// Daftar file di sebuah lokasi, mengikuti aturan awalan nama yang sama dengan pembersih.
+fn list_files(target: &Target) -> Vec<(u64, PathBuf)> {
+    let mut walk = full::Walk::default();
+    if target.level == Level::Aman {
+        full::walk(&target.path, &mut walk);
+    }
+    if let Some(prefix) = target.prefix {
+        walk.files.retain(|(_, path)| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            path.parent() == Some(target.path.as_path()) && name.starts_with(prefix)
+        });
+    }
+    walk.files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    walk.files
 }
 
 enum Message {
-    Found(Target, u64),
+    Found(Target, u64, Vec<(u64, PathBuf)>),
     Scanned,
     Cleaned(String),
 }
@@ -148,7 +261,8 @@ impl Window {
                 }
                 for target in targets {
                     let bytes = scan::measure(&target).bytes;
-                    let _ = sender.send(Message::Found(target, bytes));
+                    let files = list_files(&target);
+                    let _ = sender.send(Message::Found(target, bytes, files));
                     ctx.request_repaint();
                 }
             }
@@ -158,11 +272,11 @@ impl Window {
     }
 
     fn clean(&mut self, ctx: &egui::Context) {
-        let targets: Vec<Target> = self
+        let targets: Vec<(Target, HashSet<PathBuf>)> = self
             .items
             .iter()
             .filter(|i| i.checked)
-            .map(|i| i.target.clone())
+            .map(|i| (i.target.clone(), i.keep.clone()))
             .collect();
         let (sender, receiver) = mpsc::channel();
         self.receiver = Some(receiver);
@@ -173,8 +287,9 @@ impl Window {
             let mut freed = 0;
             let rows = targets
                 .iter()
-                .map(|t| {
-                    let out = clean::delete_safe(t, t.name.starts_with("File sementara"));
+                .map(|(t, keep)| {
+                    let out =
+                        clean::delete_safe_except(t, t.name.starts_with("File sementara"), keep);
                     freed += out.bytes;
                     (t.name.clone(), out.files, out.bytes, out.skipped)
                 })
@@ -201,7 +316,9 @@ impl Window {
         };
         while let Ok(message) = receiver.try_recv() {
             match message {
-                Message::Found(target, bytes) => self.items.push(Item {
+                Message::Found(target, bytes, files) => self.items.push(Item {
+                    files,
+                    keep: HashSet::new(),
                     checked: target.level == Level::Aman,
                     target,
                     bytes,
@@ -241,7 +358,12 @@ impl Window {
             CollapsingState::load_with_default_open(ui.ctx(), id, false)
                 .show_header(ui, |ui| {
                     let mut all = picked > 0;
-                    let mixed = picked > 0 && picked < usable;
+                    let mixed = picked > 0
+                        && (picked < usable
+                            || self
+                                .items
+                                .iter()
+                                .any(|i| group_of(&i.target.name) == index && !i.keep.is_empty()));
                     let changed = ui
                         .add_enabled_ui(usable > 0, |ui| switch(ui, &mut all, mixed))
                         .inner
@@ -249,7 +371,7 @@ impl Window {
                     if changed {
                         for item in &mut self.items {
                             if group_of(&item.target.name) == index {
-                                item.checked = all && item.target.level == Level::Aman;
+                                item.choose(all);
                             }
                         }
                     }
@@ -266,19 +388,9 @@ impl Window {
                 })
                 .body(|ui| {
                     for item in &mut self.items {
-                        if group_of(&item.target.name) != index {
-                            continue;
+                        if group_of(&item.target.name) == index {
+                            item.row(ui);
                         }
-                        ui.horizontal(|ui| {
-                            let safe = item.target.level == Level::Aman;
-                            let check = egui::Checkbox::new(&mut item.checked, &item.target.name);
-                            ui.add_enabled(safe, check)
-                                .on_hover_text(item.target.path.display().to_string());
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| ui.label(human(item.bytes)),
-                            );
-                        });
                     }
                 });
             ui.add(egui::ProgressBar::new(share).desired_height(4.0).fill(PINK));
@@ -296,12 +408,7 @@ impl eframe::App for Window {
         if busy && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
-        let picked: u64 = self
-            .items
-            .iter()
-            .filter(|i| i.checked)
-            .map(|i| i.bytes)
-            .sum();
+        let picked: u64 = self.items.iter().map(Item::picked).sum();
 
         egui::Panel::left("menu")
             .resizable(false)
@@ -378,4 +485,48 @@ pub fn run() -> eframe::Result {
             Ok(Box::new(window))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_yang_disimpan_tidak_dihitung() {
+        let mut item = Item {
+            target: Target {
+                level: Level::Aman,
+                name: "uji".into(),
+                path: PathBuf::from("uji"),
+                prefix: None,
+            },
+            bytes: 30,
+            checked: true,
+            files: vec![(20, "uji/a".into()), (10, "uji/b".into())],
+            keep: HashSet::new(),
+        };
+        item.keep.insert("uji/a".into());
+        assert_eq!(item.picked(), 10);
+        item.choose(false);
+        assert_eq!(item.picked(), 0);
+    }
+
+    #[test]
+    fn file_yang_disimpan_tidak_dihapus() {
+        let dir = env::temp_dir().join(format!("massbit-uji-simpan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (kept, gone) = (dir.join("simpan.txt"), dir.join("hapus.txt"));
+        std::fs::write(&kept, "a").unwrap();
+        std::fs::write(&gone, "b").unwrap();
+        let target = Target {
+            level: Level::Aman,
+            name: "uji".into(),
+            path: dir.clone(),
+            prefix: None,
+        };
+        let out = clean::delete_safe_except(&target, false, &HashSet::from([kept.clone()]));
+        assert_eq!(out.files, 1);
+        assert!(kept.exists() && !gone.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
