@@ -120,6 +120,34 @@ pub fn dev_targets(local: &Path, home: &Path) -> Vec<Target> {
     .collect()
 }
 
+/// Lokasi tambahan untuk mode Full: laporan error, log, dan cache shader.
+pub fn full_targets(local: &Path, windows: &Path, program_data: &Path) -> Vec<Target> {
+    [
+        ("Crash dump aplikasi Windows", local.join("CrashDumps")),
+        ("Crash dump Windows", windows.join("Minidump")),
+        (
+            "Laporan error Windows (pengguna)",
+            local.join("Microsoft/Windows/WER"),
+        ),
+        (
+            "Laporan error Windows (sistem)",
+            program_data.join("Microsoft/Windows/WER"),
+        ),
+        ("Log pemasangan Windows", windows.join("Logs/CBS")),
+        ("Log perbaikan Windows", windows.join("Logs/DISM")),
+        ("Cache shader Windows", local.join("D3DSCache")),
+        (
+            "Cache shader Windows (NVIDIA)",
+            local.join("NVIDIA/DXCache"),
+        ),
+        ("Cache shader Windows (AMD)", local.join("AMD/DxCache")),
+    ]
+    .into_iter()
+    .filter(|(_, path)| path.exists())
+    .map(|(name, path)| target(name, path))
+    .collect()
+}
+
 /// Menghitung isi lokasi. Symlink dan junction tidak diikuti.
 pub fn measure(t: &Target) -> Total {
     let mut total = Total::default();

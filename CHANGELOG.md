@@ -4,6 +4,10 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/), ve
 
 ## [Unreleased]
 
+### Added
+- Mode Fast cleanup dan Full cleanup di jendela.
+- Full: crash dump, laporan error, log Windows, cache shader, dan pembersihan update lama lewat DISM.
+
 ### Changed
 - Pemindaian lebih ringan: tiap lokasi sampah cukup dibaca sekali.
 

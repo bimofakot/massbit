@@ -3,6 +3,7 @@
 mod bin;
 mod history;
 mod restore;
+mod update;
 
 use std::collections::HashSet;
 use std::env;
@@ -32,8 +33,8 @@ const GROUPS: [[&str; 4]; 4] = [
     [
         "Sisa-sisa Windows",
         "Windows leftovers",
-        "File sementara dan bekas update",
-        "Temporary and update files",
+        "File sementara, log, dan bekas update",
+        "Temporary files, logs, and update leftovers",
     ],
     [
         "Recycle Bin",
@@ -302,6 +303,8 @@ struct Window {
     bin: Vec<bin::Entry>,
     technician: String,
     customer: String,
+    full: bool,
+    update_confirm: bool,
 }
 
 fn group_of(name: &str) -> usize {
@@ -325,6 +328,7 @@ impl Window {
         self.receiver = Some(receiver);
         self.items.clear();
         self.bin.clear();
+        let full = self.full;
         let ctx = ctx.clone();
         thread::spawn(move || {
             if let (Some(local), Some(windows)) =
@@ -332,9 +336,18 @@ impl Window {
             {
                 let local = PathBuf::from(local);
                 let drives = [PathBuf::from("C:\\"), PathBuf::from("D:\\")];
-                let mut targets = scan::known_targets(&local, &PathBuf::from(windows), &drives);
-                if let Some(home) = env::var_os("USERPROFILE") {
-                    targets.extend(scan::dev_targets(&local, &PathBuf::from(home)));
+                let mut targets = scan::known_targets(&local, &PathBuf::from(&windows), &drives);
+                if full {
+                    if let Some(data) = env::var_os("ProgramData") {
+                        targets.extend(scan::full_targets(
+                            &local,
+                            &PathBuf::from(&windows),
+                            &PathBuf::from(data),
+                        ));
+                    }
+                    if let Some(home) = env::var_os("USERPROFILE") {
+                        targets.extend(scan::dev_targets(&local, &PathBuf::from(home)));
+                    }
                 }
                 // Recycle Bin dibaca lewat Windows, bukan sebagai folder biasa.
                 targets.retain(|t| !t.name.starts_with("Recycle"));
@@ -495,6 +508,43 @@ impl Window {
                 .body(|ui| bin::rows(ui, &mut self.bin));
         });
         ui.add_space(2.0);
+    }
+
+    /// Update lama dibersihkan oleh Windows sendiri, terpisah dari daftar.
+    fn update_row(&mut self, ui: &mut egui::Ui, busy: bool) {
+        let ctx = ui.ctx().clone();
+        ui.add_enabled_ui(!busy && !self.confirm, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if !self.update_confirm {
+                    let text = t("Bersihkan update lama", "Clean old updates");
+                    self.update_confirm = ui.button(text).clicked();
+                    return;
+                }
+                ui.label(t(
+                    "Butuh Administrator dan bisa lama. Lanjut?",
+                    "Needs Administrator and can be slow. Continue?",
+                ));
+                if ui.button(t("Lanjut", "Continue")).clicked() {
+                    self.update_confirm = false;
+                    self.background(&ctx, || Message::Cleaned(update::clean()));
+                }
+                if ui.button(t("Nggak jadi", "Never mind")).clicked() {
+                    self.update_confirm = false;
+                }
+            });
+        });
+    }
+
+    /// Menjalankan pekerjaan berat di luar jendela agar tetap halus.
+    fn background(&mut self, ctx: &egui::Context, job: impl FnOnce() -> Message + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        self.receiver = Some(receiver);
+        self.status = t("Sebentar...", "One sec...").into();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let _ = sender.send(job());
+            ctx.request_repaint();
+        });
     }
 
     fn restore_view(&mut self, ui: &mut egui::Ui, busy: bool) {
@@ -674,6 +724,30 @@ impl eframe::App for Window {
                     }
                     Page::Clean => {}
                 }
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.horizontal(|ui| {
+                        let before = self.full;
+                        ui.selectable_value(&mut self.full, false, "Fast cleanup");
+                        ui.selectable_value(&mut self.full, true, "Full cleanup");
+                        if before != self.full {
+                            self.confirm = false;
+                            self.update_confirm = false;
+                            self.status.clear();
+                            self.scan(&ctx);
+                        }
+                    });
+                });
+                ui.weak(if self.full {
+                    t(
+                        "Ditambah log, laporan error, cache shader, dan sampah ngoding.",
+                        "Adds logs, error reports, shader cache, and developer junk.",
+                    )
+                } else {
+                    t(
+                        "Sampah umum: file sementara, browser, dan Recycle Bin.",
+                        "Common junk: temporary files, browsers, and Recycle Bin.",
+                    )
+                });
                 ui.weak(t("Total yang dipilih", "Selected total"));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(human(picked)).size(32.0).strong());
@@ -698,6 +772,9 @@ impl eframe::App for Window {
                         });
                     },
                 );
+                if self.full {
+                    self.update_row(ui, busy);
+                }
                 let height = (ui.available_height() - 52.0).max(0.0);
                 egui::ScrollArea::vertical()
                     .max_height(height)
