@@ -141,6 +141,7 @@ impl Screen {
 fn sidebar(ui: &mut egui::Ui, page: &mut Page, screen: Screen) {
     let compact = screen == Screen::Compact;
     let logo = if compact { "◆" } else { "◆ Massbit" };
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
     ui.label(RichText::new(logo).color(PINK).size(24.0).strong());
     ui.add_space(20.0);
     for (target, icon, name) in [
@@ -169,11 +170,23 @@ fn style(ctx: &egui::Context) {
     ctx.all_styles_mut(|style| {
         use egui::{FontFamily, FontId, TextStyle};
         style.text_styles = [
-            (TextStyle::Heading, FontId::new(24.0, FontFamily::Proportional)),
+            (
+                TextStyle::Heading,
+                FontId::new(24.0, FontFamily::Proportional),
+            ),
             (TextStyle::Body, FontId::new(16.0, FontFamily::Proportional)),
-            (TextStyle::Button, FontId::new(16.0, FontFamily::Proportional)),
-            (TextStyle::Small, FontId::new(14.0, FontFamily::Proportional)),
-            (TextStyle::Monospace, FontId::new(15.0, FontFamily::Monospace)),
+            (
+                TextStyle::Button,
+                FontId::new(16.0, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Small,
+                FontId::new(14.0, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Monospace,
+                FontId::new(15.0, FontFamily::Monospace),
+            ),
         ]
         .into();
         style.spacing.interact_size.y = 32.0;
@@ -202,6 +215,8 @@ struct Item {
     keep: HashSet<PathBuf>,
     /// Waktu diubah tiap file, dibaca sekali saat barisnya tampil.
     times: HashMap<PathBuf, Option<SystemTime>>,
+    /// Daftar file lokasi ini sedang dibuka di tabel.
+    expanded: bool,
 }
 
 impl Item {
@@ -317,10 +332,24 @@ fn columns(width: f32) -> [f32; 4] {
     let (modified, size, gap) = (120.0, 90.0, 8.0);
     let rest = width - modified - size - gap * 3.0;
     if rest < 260.0 {
-        [(width - modified - size - gap * 2.0).max(80.0), 0.0, modified, size]
+        [
+            (width - modified - size - gap * 2.0).max(80.0),
+            0.0,
+            modified,
+            size,
+        ]
     } else {
         [rest * 0.55, rest * 0.45, modified, size]
     }
+}
+
+/// Kolom berukuran tetap yang isinya tersusun ke bawah, apa pun tata letak induknya.
+fn pane(ui: &mut egui::Ui, size: egui::Vec2, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_min_size(size);
+        ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+        add(ui);
+    });
 }
 
 /// Satu sel tabel dengan lebar tetap; teks yang panjang dipotong.
@@ -524,6 +553,7 @@ impl Window {
                     files,
                     keep: HashSet::new(),
                     times: HashMap::new(),
+                    expanded: false,
                     checked: false,
                     target,
                     bytes,
@@ -646,10 +676,42 @@ impl Window {
     /// Kategori yang punya isi; Recycle Bin selalu ada.
     fn visible(&self) -> Vec<usize> {
         (0..GROUPS.len())
-            .filter(|&i| {
-                i == 2 || self.items.iter().any(|it| group_of(&it.target.name) == i)
-            })
+            .filter(|&i| i == 2 || self.items.iter().any(|it| group_of(&it.target.name) == i))
             .collect()
+    }
+
+    /// Kartu kategori dan isinya: satu layar di jendela sempit, dua kolom di jendela lebar.
+    fn body(&mut self, ui: &mut egui::Ui, compact: bool, height: f32, settle: bool) {
+        if settle {
+            let visible = self.visible();
+            if !self.open.is_some_and(|o| visible.contains(&o)) {
+                self.open = if compact {
+                    None
+                } else {
+                    visible.first().copied()
+                };
+            }
+        }
+        if compact {
+            let size = egui::vec2(ui.available_width(), height);
+            return pane(ui, size, |ui| match self.open {
+                Some(index) => self.detail(ui, index, true),
+                None => self.scroll_cards(ui, true),
+            });
+        }
+        let gap = ui.spacing().item_spacing.x;
+        let left = (ui.available_width() * 0.4).clamp(300.0, 470.0);
+        let right = (ui.available_width() - left - gap).max(0.0);
+        ui.horizontal_top(|ui| {
+            pane(ui, egui::vec2(left, height), |ui| {
+                self.scroll_cards(ui, false)
+            });
+            pane(ui, egui::vec2(right, height), |ui| {
+                if let Some(index) = self.open {
+                    self.detail(ui, index, false);
+                }
+            });
+        });
     }
 
     fn scroll_cards(&mut self, ui: &mut egui::Ui, compact: bool) {
@@ -683,7 +745,14 @@ impl Window {
             let checked = self.bin.iter().filter(|e| e.checked).count();
             let count = self.bin.len();
             let mixed = checked > 0 && checked < count;
-            (bin_total, checked, count, mixed, false, format!("{count} item. {note}"))
+            (
+                bin_total,
+                checked,
+                count,
+                mixed,
+                false,
+                format!("{count} item. {note}"),
+            )
         } else {
             let mine = || {
                 self.items
@@ -785,6 +854,9 @@ impl Window {
             .filter(|(_, it)| group_of(&it.target.name) == index)
         {
             rows.push(Row::Head(i));
+            if !item.expanded {
+                continue;
+            }
             if item.files.is_empty() {
                 rows.push(Row::Empty);
             }
@@ -824,6 +896,17 @@ impl Window {
                             let mut on = item.checked;
                             let mut changed = false;
                             cell(ui, widths[0], |ui| {
+                                let arrow = if item.expanded { "▼" } else { "▶" };
+                                let fold =
+                                    egui::Button::new(RichText::new(arrow).small()).frame(false);
+                                let tip = if item.expanded {
+                                    t("Tutup daftar file", "Hide files")
+                                } else {
+                                    t("Buka daftar file", "Show files")
+                                };
+                                if ui.add(fold).on_hover_text(tip).clicked() {
+                                    item.expanded = !item.expanded;
+                                }
                                 let name = RichText::new(lang::tr(&item.target.name)).strong();
                                 let check = egui::Checkbox::new(&mut on, name)
                                     .indeterminate(item.checked && !item.keep.is_empty());
@@ -921,7 +1004,7 @@ impl eframe::App for Window {
         let screen = Screen::of(ctx.content_rect().width());
         let (menu_width, margin) = match screen {
             Screen::Compact => (72.0, 8),
-            _ => (170.0, 14),
+            _ => (210.0, 14),
         };
         egui::Panel::left("menu")
             .resizable(false)
@@ -1017,35 +1100,10 @@ impl eframe::App for Window {
                 if self.full {
                     self.update_row(ui, busy);
                 }
-                let compact = screen == Screen::Compact;
-                if !busy {
-                    let visible = self.visible();
-                    if !self.open.is_some_and(|o| visible.contains(&o)) {
-                        self.open = if compact { None } else { visible.first().copied() };
-                    }
-                }
                 let height = (ui.available_height() - 52.0).max(0.0);
-                ui.add_enabled_ui(!busy && !self.confirm, |ui| {
-                    if compact {
-                        ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
-                            match self.open {
-                                Some(index) => self.detail(ui, index, true),
-                                None => self.scroll_cards(ui, true),
-                            }
-                        });
-                        return;
-                    }
-                    let left = (ui.available_width() * 0.4).clamp(300.0, 470.0);
-                    ui.horizontal_top(|ui| {
-                        ui.allocate_ui(egui::vec2(left, height), |ui| {
-                            self.scroll_cards(ui, false)
-                        });
-                        ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
-                            if let Some(index) = self.open {
-                                self.detail(ui, index, false);
-                            }
-                        });
-                    });
+                let enabled = !busy && !self.confirm;
+                ui.add_enabled_ui(enabled, |ui| {
+                    self.body(ui, screen == Screen::Compact, height, !busy);
                 });
                 ui.horizontal(|ui| {
                     let size = egui::vec2(160.0, 36.0);
@@ -1202,6 +1260,7 @@ mod tests {
             files: vec![(20, "uji/a".into()), (10, "uji/b".into())],
             keep: HashSet::new(),
             times: HashMap::new(),
+            expanded: false,
         };
         item.set_file("uji/a".into(), true);
         assert_eq!(item.selected(), vec![PathBuf::from("uji/a")]);
@@ -1209,9 +1268,7 @@ mod tests {
         assert!(!item.checked);
     }
 
-    /// Menjalankan kartu dan tabel di beberapa ukuran agar ketahuan kalau ada yang error.
-    #[test]
-    fn kartu_dan_tabel_tergambar_di_semua_ukuran() {
+    fn contoh_jendela() -> Window {
         let mut window = Window::default();
         for (name, level) in [
             ("Chrome cache", Level::Aman),
@@ -1232,28 +1289,95 @@ mod tests {
                     .collect(),
                 keep: HashSet::new(),
                 times: HashMap::new(),
+                expanded: false,
             });
         }
+        window
+    }
+
+    /// Satu frame isi halaman Bersih-bersih; mengembalikan lebar yang terpakai.
+    fn gambar(
+        ctx: &egui::Context,
+        window: &mut Window,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+    ) -> f32 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        };
+        let compact = Screen::of(size.x) == Screen::Compact;
+        let _ = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                window.body(ui, compact, size.y - 60.0, true);
+            });
+        });
+        ctx.globally_used_rect().width()
+    }
+
+    /// Menggambar di banyak ukuran; isi tidak boleh keluar dari jendela.
+    #[test]
+    fn isi_tidak_melebihi_lebar_jendela() {
+        let mut window = contoh_jendela();
         let ctx = egui::Context::default();
-        for (width, height) in [(640.0, 440.0), (1100.0, 700.0), (1600.0, 900.0)] {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(width, height),
-                )),
-                ..Default::default()
-            };
+        for width in (400..=2600).step_by(100) {
+            let size = egui::vec2(width as f32, 800.0);
             for _ in 0..3 {
-                let _ = ctx.run_ui(input.clone(), |ui| {
-                    window.scroll_cards(ui, width < 900.0);
-                });
-                for index in [0, 1, 2, 3] {
-                    let _ = ctx.run_ui(input.clone(), |ui| {
-                        window.detail(ui, index, width < 900.0);
-                    });
+                let used = gambar(&ctx, &mut window, size, vec![]);
+                assert!(used <= size.x + 1.0, "lebar {width}: terpakai {used}");
+            }
+            window
+                .items
+                .iter_mut()
+                .for_each(|i| i.expanded = width % 200 == 0);
+            for _ in 0..2 {
+                for index in [0, 1, 3] {
+                    window.open = Some(index);
+                    let used = gambar(&ctx, &mut window, size, vec![]);
+                    assert!(used <= size.x + 1.0, "lebar {width}: terpakai {used}");
                 }
             }
         }
+    }
+
+    /// Kartu harus bisa diklik di jendela lebar, bukan hanya di jendela sempit.
+    #[test]
+    fn kartu_bisa_dipilih_di_jendela_lebar() {
+        let mut window = contoh_jendela();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1100.0, 700.0);
+        gambar(&ctx, &mut window, size, vec![]);
+        let mut seen = HashSet::new();
+        for y in (30..600).step_by(10) {
+            let pos = egui::pos2(260.0, y as f32);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            gambar(
+                &ctx,
+                &mut window,
+                size,
+                vec![egui::Event::PointerMoved(pos)],
+            );
+            gambar(&ctx, &mut window, size, vec![button(true)]);
+            gambar(&ctx, &mut window, size, vec![button(false)]);
+            seen.extend(window.open);
+        }
+        assert!(seen.len() >= 3, "kategori yang bisa dipilih: {seen:?}");
+    }
+
+    #[test]
+    fn lokasi_tertutup_tidak_menampilkan_filenya() {
+        let mut window = contoh_jendela();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1100.0, 700.0);
+        window.open = Some(0);
+        gambar(&ctx, &mut window, size, vec![]);
+        assert!(window.items.iter().all(|i| !i.expanded));
     }
 
     #[test]
@@ -1270,6 +1394,7 @@ mod tests {
             files: vec![(20, "uji/a".into()), (10, "uji/b".into())],
             keep: HashSet::new(),
             times: HashMap::new(),
+            expanded: false,
         };
         item.keep.insert("uji/a".into());
         assert_eq!(item.picked(), 10);

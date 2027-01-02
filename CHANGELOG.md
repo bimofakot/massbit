@@ -11,7 +11,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/), ve
 ### Changed
 - Pemindaian lebih ringan: tiap lokasi sampah cukup dibaca sekali.
 - Huruf lebih besar (isi 16, judul 24), baris setinggi 32, jendela awal 1100x700, dan menu berubah jadi ikon di jendela sempit.
-- Tampilan Bersih-bersih dibagi jadi kartu kategori dan tabel file (Nama, Folder, Diubah, Ukuran); di jendela sempit, kategori dibuka ke layar daftar file dengan tombol kembali. Hanya tabel yang digulir.
+- Tampilan Bersih-bersih dibagi jadi kartu kategori dan tabel file (Nama, Folder, Diubah, Ukuran); di jendela sempit, kategori dibuka ke layar daftar file dengan tombol kembali. Tiap lokasi bisa dibuka atau ditutup daftar filenya. Hanya tabel yang digulir.
 
 ### Removed
 - Halaman File gede, tab File besar di terminal, serta opsi `--penuh` dan `--ganda`. Massbit fokus membersihkan sampah, bukan menyisir seluruh disk.
