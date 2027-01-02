@@ -56,7 +56,7 @@ const SIDE: Color32 = Color32::from_rgb(0x14, 0x16, 0x1E);
 
 /// Sakelar geser; `mixed` berarti hanya sebagian isi yang dipilih.
 fn switch(ui: &mut egui::Ui, on: &mut bool, mixed: bool) -> egui::Response {
-    let (rect, mut response) = ui.allocate_exact_size(egui::vec2(38.0, 20.0), egui::Sense::click());
+    let (rect, mut response) = ui.allocate_exact_size(egui::vec2(44.0, 24.0), egui::Sense::click());
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
@@ -80,10 +80,10 @@ fn switch(ui: &mut egui::Ui, on: &mut bool, mixed: bool) -> egui::Response {
     } else {
         Color32::from_gray(70)
     };
-    ui.painter().rect_filled(rect, 10.0, fill);
-    let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, t);
+    ui.painter().rect_filled(rect, 12.0, fill);
+    let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
     ui.painter()
-        .circle_filled(egui::pos2(x, rect.center().y), 7.0, Color32::WHITE);
+        .circle_filled(egui::pos2(x, rect.center().y), 9.0, Color32::WHITE);
     response
 }
 
@@ -112,18 +112,49 @@ enum Page {
     History,
 }
 
-fn sidebar(ui: &mut egui::Ui, page: &mut Page) {
-    ui.label(RichText::new("◆ Massbit").color(PINK).size(20.0).strong());
+/// Lebar jendela dalam tiga golongan; dipakai untuk menata tampilan.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Screen {
+    /// Kurang dari 900: menu ikon.
+    Compact,
+    /// 900 sampai 1399.
+    Medium,
+    /// 1400 ke atas.
+    Wide,
+}
+
+impl Screen {
+    fn of(width: f32) -> Self {
+        if width < 900.0 {
+            Screen::Compact
+        } else if width < 1400.0 {
+            Screen::Medium
+        } else {
+            Screen::Wide
+        }
+    }
+}
+
+fn sidebar(ui: &mut egui::Ui, page: &mut Page, screen: Screen) {
+    let compact = screen == Screen::Compact;
+    let logo = if compact { "◆" } else { "◆ Massbit" };
+    ui.label(RichText::new(logo).color(PINK).size(24.0).strong());
     ui.add_space(20.0);
-    for (target, name) in [
-        (Page::Clean, t("Bersih-bersih", "Clean up")),
-        (Page::Restore, t("Balikin file", "Restore")),
-        (Page::History, t("Riwayat", "History")),
+    for (target, icon, name) in [
+        (Page::Clean, "✨", t("Bersih-bersih", "Clean up")),
+        (Page::Restore, "↩", t("Balikin file", "Restore")),
+        (Page::History, "🕘", t("Riwayat", "History")),
     ] {
-        if ui
-            .selectable_label(*page == target, RichText::new(name).size(15.0))
-            .clicked()
-        {
+        let response = if compact {
+            ui.vertical_centered(|ui| {
+                ui.selectable_label(*page == target, RichText::new(icon).size(24.0))
+            })
+            .inner
+            .on_hover_text(name)
+        } else {
+            ui.selectable_label(*page == target, format!("{icon}  {name}"))
+        };
+        if response.clicked() {
             *page = target;
         }
         ui.add_space(6.0);
@@ -133,6 +164,16 @@ fn sidebar(ui: &mut egui::Ui, page: &mut Page) {
 fn style(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|style| {
+        use egui::{FontFamily, FontId, TextStyle};
+        style.text_styles = [
+            (TextStyle::Heading, FontId::new(24.0, FontFamily::Proportional)),
+            (TextStyle::Body, FontId::new(16.0, FontFamily::Proportional)),
+            (TextStyle::Button, FontId::new(16.0, FontFamily::Proportional)),
+            (TextStyle::Small, FontId::new(14.0, FontFamily::Proportional)),
+            (TextStyle::Monospace, FontId::new(15.0, FontFamily::Monospace)),
+        ]
+        .into();
+        style.spacing.interact_size.y = 32.0;
         style.spacing.item_spacing = egui::vec2(10.0, 8.0);
         style.spacing.button_padding = egui::vec2(14.0, 7.0);
         style.visuals.panel_fill = BACK;
@@ -496,7 +537,7 @@ impl Window {
                     }
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(title).size(15.0).strong());
+                            ui.label(RichText::new(title).size(16.0).strong());
                             badge(ui, false);
                         });
                         ui.weak(format!("{} item. {note}", self.bin.len()));
@@ -550,7 +591,7 @@ impl Window {
     fn restore_view(&mut self, ui: &mut egui::Ui, busy: bool) {
         ui.label(
             RichText::new(t("Balikin file", "Restore"))
-                .size(22.0)
+                .size(24.0)
                 .strong(),
         );
         ui.weak(t(
@@ -655,7 +696,7 @@ impl Window {
                     }
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(title).size(15.0).strong());
+                            ui.label(RichText::new(title).size(16.0).strong());
                             badge(ui, safe);
                         });
                         ui.weak(note);
@@ -688,15 +729,25 @@ impl eframe::App for Window {
         }
         let picked: u64 = self.items.iter().map(Item::picked).sum::<u64>() + bin::picked(&self.bin);
 
+        let screen = Screen::of(ctx.content_rect().width());
+        let (menu_width, margin) = match screen {
+            Screen::Compact => (72.0, 8),
+            _ => (170.0, 14),
+        };
         egui::Panel::left("menu")
             .resizable(false)
-            .exact_size(150.0)
-            .frame(egui::Frame::new().fill(SIDE).inner_margin(14))
+            .exact_size(menu_width)
+            .frame(egui::Frame::new().fill(SIDE).inner_margin(margin))
             .show_inside(ui, |ui| {
                 let before = self.page;
-                sidebar(ui, &mut self.page);
+                sidebar(ui, &mut self.page, screen);
                 ui.add_space(24.0);
-                if ui.button("ID / EN").clicked() {
+                let lang_button = if screen == Screen::Compact {
+                    egui::Button::new(RichText::new("ID/EN").small()).small()
+                } else {
+                    egui::Button::new("ID / EN")
+                };
+                if ui.add(lang_button).clicked() {
                     lang::toggle();
                     self.status.clear();
                 }
@@ -716,7 +767,7 @@ impl eframe::App for Window {
                 match self.page {
                     Page::Restore => return self.restore_view(ui, busy),
                     Page::History => {
-                        ui.label(RichText::new(t("Riwayat", "History")).size(22.0).strong());
+                        ui.label(RichText::new(t("Riwayat", "History")).size(24.0).strong());
                         egui::ScrollArea::vertical()
                             .auto_shrink(false)
                             .show(ui, |ui| history::show(ui, &self.reports));
@@ -869,7 +920,7 @@ pub fn run() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Massbit")
             .with_icon(icon())
-            .with_inner_size([880.0, 620.0])
+            .with_inner_size([1100.0, 700.0])
             .with_min_inner_size([640.0, 440.0]),
         ..Default::default()
     };
@@ -889,6 +940,15 @@ pub fn run() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lebar_jendela_dibagi_tiga_golongan() {
+        assert_eq!(Screen::of(640.0), Screen::Compact);
+        assert_eq!(Screen::of(899.9), Screen::Compact);
+        assert_eq!(Screen::of(900.0), Screen::Medium);
+        assert_eq!(Screen::of(1399.9), Screen::Medium);
+        assert_eq!(Screen::of(1400.0), Screen::Wide);
+    }
 
     #[test]
     fn file_yang_disimpan_tidak_dihitung() {
