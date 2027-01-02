@@ -23,7 +23,17 @@ Get-FileHash .\massbit.exe -Algorithm SHA256
 File belum ditandatangani, jadi Windows SmartScreen bisa menampilkan peringatan.
 
 ## Tampilan
-Jalankan tanpa opsi untuk membuka jendela Massbit, atau `--terminal` untuk tampilan di terminal. Font jendela berasal dari X11 misc-fixed (domain publik) lewat `embedded-graphics-unicodefonts`.
+Jalankan tanpa opsi untuk membuka jendela Massbit, atau `--terminal` untuk tampilan di terminal.
+
+1. Tunggu pemindaian, lalu pilih sendiri yang mau dibersihkan (tidak ada yang tercentang otomatis).
+2. Buka kategori untuk memilih per file.
+3. Klik **Gas bersihin**, lalu konfirmasi.
+
+| Isi | Yang terjadi |
+|---|---|
+| Aman | Dihapus permanen |
+| Recycle Bin | Dihapus permanen |
+| Cache developer dan File gede | Dikarantina, bisa dipulihkan di **Balikin file** |
 
 ## Perintah
 | Perintah | Fungsi |

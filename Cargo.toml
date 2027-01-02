@@ -1,6 +1,6 @@
 [package]
 name = "massbit"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
 authors = ["massbimdev"]
 description = "Pembersih sampah penyimpanan untuk Windows 10/11"
@@ -10,9 +10,8 @@ publish = false
 
 [dependencies]
 eframe = { version = "0.34", default-features = false, features = ["default_fonts", "glow"] }
-egui_ratatui = "2.2"
 ratatui = "0.30"
-soft_ratatui = "0.2"
+trash = "5"
 
 [build-dependencies]
 winresource = "0.1"

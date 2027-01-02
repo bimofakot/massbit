@@ -8,7 +8,6 @@ mod report;
 mod scan;
 mod tui;
 mod ui;
-mod window;
 
 use std::env;
 use std::path::PathBuf;
@@ -17,17 +16,10 @@ fn main() {
     lang::detect();
     let args: Vec<String> = env::args().skip(1).collect();
     let terminal = args.first().is_some_and(|a| a == "--terminal");
-    // Jendela baru masih diuji; yang lama tetap jadi bawaan.
-    if args.first().is_some_and(|a| a == "--baru") {
-        if let Err(error) = ui::run() {
-            println!("Jendela gagal dibuka: {error}");
-        }
-        return;
-    }
     if args.is_empty() || terminal {
         // Jika jendela gagal dibuka (misalnya driver grafis), pakai terminal.
         if !terminal {
-            match window::run() {
+            match ui::run() {
                 Ok(()) => return,
                 Err(error) => println!("Jendela gagal dibuka: {error}"),
             }
