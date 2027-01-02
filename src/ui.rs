@@ -5,13 +5,14 @@ mod history;
 mod restore;
 mod update;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
+use std::time::SystemTime;
 
-use eframe::egui::{self, collapsing_header::CollapsingState, Color32, RichText};
+use eframe::egui::{self, Color32, RichText};
 
 use crate::clean;
 use crate::full;
@@ -21,6 +22,8 @@ use crate::scan::{self, human, Level, Target};
 
 /// Jumlah file terbesar yang ditampilkan per lokasi.
 const SHOWN: usize = 100;
+/// Tinggi satu baris tabel.
+const ROW: f32 = 32.0;
 const PINK: Color32 = Color32::from_rgb(0xFF, 0x4F, 0xA3);
 /// (judul, title, catatan, note)
 const GROUPS: [[&str; 4]; 4] = [
@@ -197,6 +200,8 @@ struct Item {
     files: Vec<(u64, PathBuf)>,
     /// File yang tidak ingin dihapus.
     keep: HashSet<PathBuf>,
+    /// Waktu diubah tiap file, dibaca sekali saat barisnya tampil.
+    times: HashMap<PathBuf, Option<SystemTime>>,
 }
 
 impl Item {
@@ -232,78 +237,104 @@ impl Item {
             .collect()
     }
 
-    fn row(&mut self, ui: &mut egui::Ui) {
-        let safe = self.usable();
-        let id = ui
-            .make_persistent_id(&self.target.path)
-            .with(&self.target.name);
-        CollapsingState::load_with_default_open(ui.ctx(), id, false)
-            .show_header(ui, |ui| {
-                let mut on = self.checked;
-                let check = egui::Checkbox::new(&mut on, lang::tr(&self.target.name))
-                    .indeterminate(self.checked && !self.keep.is_empty());
-                if ui
-                    .add_enabled(safe, check)
-                    .on_hover_text(self.target.path.display().to_string())
-                    .changed()
-                {
-                    self.choose(on);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(human(self.bytes))
-                });
-            })
-            .body(|ui| self.file_list(ui, safe));
+    fn modified(&mut self, path: &Path) -> Option<SystemTime> {
+        *self
+            .times
+            .entry(path.to_path_buf())
+            .or_insert_with(|| std::fs::metadata(path).and_then(|m| m.modified()).ok())
     }
 
-    fn file_list(&mut self, ui: &mut egui::Ui, safe: bool) {
-        if self.files.is_empty() {
-            ui.weak(t(
-                "Kosong, atau tidak bisa dibaca.",
-                "Empty, or cannot be read.",
-            ));
-            return;
-        }
-        let mut changed = None;
-        for (size, path) in self.files.iter().take(SHOWN).map(|f| (&f.0, &f.1)) {
-            let mut on = self.checked && !self.keep.contains(path);
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(safe, egui::Checkbox::new(&mut on, name.as_ref()))
-                    .on_hover_text(path.display().to_string())
-                    .changed()
-                {
-                    changed = Some((path.clone(), on));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.weak(human(*size))
-                });
-            });
-        }
-        if self.files.len() > SHOWN {
-            ui.weak(tf!(
-                "Dan {} file kecil lainnya, ikut pilihan lokasi ini.",
-                "And {} smaller files, following this location.",
-                self.files.len() - SHOWN
-            ));
-        }
-        if let Some((path, on)) = changed {
-            if !on {
-                self.keep.insert(path);
-            } else {
-                // Lokasi belum dipilih: hanya file ini yang ikut dihapus.
-                if !self.checked {
-                    self.checked = true;
-                    self.keep = self.files.iter().map(|(_, p)| p.clone()).collect();
-                }
-                self.keep.remove(&path);
+    /// Centang atau lepas satu file.
+    fn set_file(&mut self, path: PathBuf, on: bool) {
+        if !on {
+            self.keep.insert(path);
+        } else {
+            // Lokasi belum dipilih: hanya file ini yang ikut dihapus.
+            if !self.checked {
+                self.checked = true;
+                self.keep = self.files.iter().map(|(_, p)| p.clone()).collect();
             }
-            if self.files.iter().all(|(_, p)| self.keep.contains(p)) {
-                self.choose(false);
-            }
+            self.keep.remove(&path);
+        }
+        if self.files.iter().all(|(_, p)| self.keep.contains(p)) {
+            self.choose(false);
         }
     }
+}
+
+/// Seberapa lama file tidak diubah.
+#[derive(Debug, PartialEq)]
+enum Age {
+    Today,
+    Yesterday,
+    Days(u64),
+    Months(u64),
+    Years(u64),
+}
+
+impl Age {
+    fn of(days: u64) -> Self {
+        match days {
+            0 => Age::Today,
+            1 => Age::Yesterday,
+            2..=29 => Age::Days(days),
+            30..=364 => Age::Months(days / 30),
+            _ => Age::Years(days / 365),
+        }
+    }
+}
+
+fn age(time: Option<SystemTime>) -> String {
+    let Some(time) = time else {
+        return "-".into();
+    };
+    let days = SystemTime::now()
+        .duration_since(time)
+        .map_or(0, |d| d.as_secs() / 86_400);
+    match Age::of(days) {
+        Age::Today => t("Hari ini", "Today").to_string(),
+        Age::Yesterday => t("Kemarin", "Yesterday").to_string(),
+        Age::Days(n) => tf!("{} hari lalu", "{} days ago", n),
+        Age::Months(n) => tf!("{} bulan lalu", "{} months ago", n),
+        Age::Years(n) => tf!("{} tahun lalu", "{} years ago", n),
+    }
+}
+
+/// Satu baris di tabel file.
+enum Row {
+    /// Judul lokasi (indeks item).
+    Head(usize),
+    /// Satu file (indeks item, indeks file).
+    File(usize, usize),
+    /// Jumlah file kecil yang tidak digambar.
+    More(usize),
+    /// Lokasi kosong atau tidak terbaca.
+    Empty,
+}
+
+/// Lebar kolom tabel: Nama, Folder, Diubah, Ukuran. Folder 0 berarti disembunyikan.
+fn columns(width: f32) -> [f32; 4] {
+    let (modified, size, gap) = (120.0, 90.0, 8.0);
+    let rest = width - modified - size - gap * 3.0;
+    if rest < 260.0 {
+        [(width - modified - size - gap * 2.0).max(80.0), 0.0, modified, size]
+    } else {
+        [rest * 0.55, rest * 0.45, modified, size]
+    }
+}
+
+/// Satu sel tabel dengan lebar tetap; teks yang panjang dipotong.
+fn cell(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, ROW),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_size(egui::vec2(width, ROW));
+            ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            add(ui);
+        },
+    );
 }
 
 /// Daftar file di sebuah lokasi, mengikuti aturan awalan nama yang sama dengan pembersih.
@@ -346,6 +377,8 @@ struct Window {
     customer: String,
     full: bool,
     update_confirm: bool,
+    /// Kategori yang sedang dilihat isinya (indeks GROUPS).
+    open: Option<usize>,
 }
 
 fn group_of(name: &str) -> usize {
@@ -490,6 +523,7 @@ impl Window {
                 Message::Found(target, bytes, files) => self.items.push(Item {
                     files,
                     keep: HashSet::new(),
+                    times: HashMap::new(),
                     checked: false,
                     target,
                     bytes,
@@ -511,44 +545,6 @@ impl Window {
             }
         }
         self.receiver = Some(receiver);
-    }
-
-    fn bin_card(&mut self, ui: &mut egui::Ui) {
-        let [title, title_en, note, note_en] = GROUPS[2];
-        let (title, note) = (t(title, title_en), t(note, note_en));
-        let picked = self.bin.iter().filter(|e| e.checked).count();
-        let card = egui::Frame::new()
-            .fill(CARD)
-            .corner_radius(12)
-            .inner_margin(14);
-        card.show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let id = ui.make_persistent_id(title);
-            CollapsingState::load_with_default_open(ui.ctx(), id, false)
-                .show_header(ui, |ui| {
-                    let mut all = picked > 0;
-                    let mixed = picked > 0 && picked < self.bin.len();
-                    let changed = ui
-                        .add_enabled_ui(!self.bin.is_empty(), |ui| switch(ui, &mut all, mixed))
-                        .inner
-                        .changed();
-                    if changed {
-                        self.bin.iter_mut().for_each(|e| e.checked = all);
-                    }
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(title).size(16.0).strong());
-                            badge(ui, false);
-                        });
-                        ui.weak(format!("{} item. {note}", self.bin.len()));
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(human(bin::total(&self.bin))).size(16.0));
-                    });
-                })
-                .body(|ui| bin::rows(ui, &mut self.bin));
-        });
-        ui.add_space(2.0);
     }
 
     /// Update lama dibersihkan oleh Windows sendiri, terpisah dari daftar.
@@ -647,74 +643,267 @@ impl Window {
         });
     }
 
-    fn group(&mut self, ui: &mut egui::Ui, index: usize) {
+    /// Kategori yang punya isi; Recycle Bin selalu ada.
+    fn visible(&self) -> Vec<usize> {
+        (0..GROUPS.len())
+            .filter(|&i| {
+                i == 2 || self.items.iter().any(|it| group_of(&it.target.name) == i)
+            })
+            .collect()
+    }
+
+    fn scroll_cards(&mut self, ui: &mut egui::Ui, compact: bool) {
+        egui::ScrollArea::vertical()
+            .id_salt("kategori")
+            .auto_shrink(false)
+            .show(ui, |ui| self.cards(ui, compact));
+    }
+
+    /// Kartu-kartu kategori dalam grid, 1 sampai 4 kolom sesuai lebar.
+    fn cards(&mut self, ui: &mut egui::Ui, compact: bool) {
+        let visible = self.visible();
+        let gap = ui.spacing().item_spacing.x;
+        let cols = (((ui.available_width() + gap) / (220.0 + gap)) as usize).clamp(1, 4);
+        for chunk in visible.chunks(cols) {
+            ui.columns(cols, |columns| {
+                for (column, &index) in columns.iter_mut().zip(chunk) {
+                    self.card(column, index, compact);
+                }
+            });
+        }
+    }
+
+    fn card(&mut self, ui: &mut egui::Ui, index: usize, compact: bool) {
         let [title, title_en, note, note_en] = GROUPS[index];
         let (title, note) = (t(title, title_en), t(note, note_en));
-        if index == 2 {
-            return self.bin_card(ui);
-        }
-        let mine = || {
-            self.items
-                .iter()
-                .filter(|i| group_of(&i.target.name) == index)
+        let bin_total = bin::total(&self.bin);
+        let all_bytes = self.items.iter().map(|i| i.bytes).sum::<u64>() + bin_total;
+        // (total, dipilih, bisa dipilih, sebagian, aman, catatan)
+        let (total, picked, usable, mixed, safe, note) = if index == 2 {
+            let checked = self.bin.iter().filter(|e| e.checked).count();
+            let count = self.bin.len();
+            let mixed = checked > 0 && checked < count;
+            (bin_total, checked, count, mixed, false, format!("{count} item. {note}"))
+        } else {
+            let mine = || {
+                self.items
+                    .iter()
+                    .filter(|i| group_of(&i.target.name) == index)
+            };
+            let usable = mine().filter(|i| i.usable()).count();
+            let picked = mine().filter(|i| i.checked).count();
+            let mixed = picked > 0 && (picked < usable || mine().any(|i| !i.keep.is_empty()));
+            let safe = mine().all(|i| i.target.level == Level::Aman);
+            let total = mine().map(|i| i.bytes).sum();
+            (total, picked, usable, mixed, safe, note.to_string())
         };
-        let total: u64 = mine().map(|i| i.bytes).sum();
-        let usable = mine().filter(|i| i.usable()).count();
-        let safe = mine().all(|i| i.target.level == Level::Aman);
-        let picked = mine().filter(|i| i.checked).count();
-        if mine().count() == 0 {
-            return;
-        }
-        let all_bytes: u64 = self.items.iter().map(|i| i.bytes).sum();
         let share = total as f32 / all_bytes.max(1) as f32;
-        let card = egui::Frame::new()
+        let stroke = if self.open == Some(index) {
+            egui::Stroke::new(1.5_f32, PINK)
+        } else {
+            egui::Stroke::NONE
+        };
+        egui::Frame::new()
             .fill(CARD)
+            .stroke(stroke)
             .corner_radius(12)
-            .inner_margin(14);
-        card.show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let id = ui.make_persistent_id(title);
-            CollapsingState::load_with_default_open(ui.ctx(), id, false)
-                .show_header(ui, |ui| {
+            .inner_margin(12)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let label = if compact {
+                    format!("{title}  ›")
+                } else {
+                    title.to_string()
+                };
+                let open = egui::Button::new(RichText::new(label).size(16.0).strong()).frame(false);
+                if ui
+                    .add(open)
+                    .on_hover_text(t("Lihat isinya", "See what is inside"))
+                    .clicked()
+                {
+                    self.open = Some(index);
+                }
+                ui.weak(note);
+                ui.horizontal(|ui| {
                     let mut all = picked > 0;
-                    let mixed = picked > 0
-                        && (picked < usable
-                            || self
-                                .items
-                                .iter()
-                                .any(|i| group_of(&i.target.name) == index && !i.keep.is_empty()));
                     let changed = ui
                         .add_enabled_ui(usable > 0, |ui| switch(ui, &mut all, mixed))
                         .inner
                         .changed();
                     if changed {
-                        for item in &mut self.items {
-                            if group_of(&item.target.name) == index {
-                                item.choose(all);
+                        if index == 2 {
+                            self.bin.iter_mut().for_each(|e| e.checked = all);
+                        } else {
+                            for item in &mut self.items {
+                                if group_of(&item.target.name) == index {
+                                    item.choose(all);
+                                }
                             }
                         }
                     }
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(title).size(16.0).strong());
-                            badge(ui, safe);
-                        });
-                        ui.weak(note);
-                    });
+                    badge(ui, safe);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new(human(total)).size(16.0));
                     });
-                })
-                .body(|ui| {
-                    for item in &mut self.items {
-                        if group_of(&item.target.name) == index {
-                            item.row(ui);
-                        }
-                    }
                 });
-            ui.add(egui::ProgressBar::new(share).desired_height(4.0).fill(PINK));
-        });
+                ui.add(egui::ProgressBar::new(share).desired_height(4.0).fill(PINK));
+            });
         ui.add_space(2.0);
+    }
+
+    /// Isi satu kategori: tabel file, atau daftar Recycle Bin.
+    fn detail(&mut self, ui: &mut egui::Ui, index: usize, compact: bool) {
+        let [title, title_en, note, note_en] = GROUPS[index];
+        ui.horizontal(|ui| {
+            if compact && ui.button(t("‹ Kembali", "‹ Back")).clicked() {
+                self.open = None;
+            }
+            ui.label(RichText::new(t(title, title_en)).size(24.0).strong());
+        });
+        ui.weak(t(note, note_en));
+        ui.add_space(6.0);
+        if index != 2 {
+            return self.table(ui, index);
+        }
+        if self.bin.is_empty() {
+            ui.weak(t("Recycle Bin kosong.", "The Recycle Bin is empty."));
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("tabel")
+            .auto_shrink(false)
+            .show(ui, |ui| bin::rows(ui, &mut self.bin));
+    }
+
+    /// Tabel file: Nama, Folder, Diubah, Ukuran. Hanya isinya yang digulir.
+    fn table(&mut self, ui: &mut egui::Ui, index: usize) {
+        let mut rows = Vec::new();
+        for (i, item) in self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| group_of(&it.target.name) == index)
+        {
+            rows.push(Row::Head(i));
+            if item.files.is_empty() {
+                rows.push(Row::Empty);
+            }
+            rows.extend((0..item.files.len().min(SHOWN)).map(|f| Row::File(i, f)));
+            if item.files.len() > SHOWN {
+                rows.push(Row::More(item.files.len() - SHOWN));
+            }
+        }
+        let widths = columns(ui.available_width());
+        let span: f32 = widths.iter().sum::<f32>() + 24.0;
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+        ui.horizontal(|ui| {
+            let names = [
+                t("Nama", "Name"),
+                t("Folder", "Folder"),
+                t("Diubah", "Modified"),
+                t("Ukuran", "Size"),
+            ];
+            for (width, name) in widths.into_iter().zip(names) {
+                if width > 0.0 {
+                    cell(ui, width, |ui| {
+                        ui.label(RichText::new(name).small().strong());
+                    });
+                }
+            }
+        });
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .id_salt("tabel")
+            .auto_shrink(false)
+            .show_rows(ui, ROW, rows.len(), |ui, range| {
+                for row in &rows[range] {
+                    ui.horizontal(|ui| match row {
+                        Row::Head(i) => {
+                            let item = &mut self.items[*i];
+                            let safe = item.usable();
+                            let mut on = item.checked;
+                            let mut changed = false;
+                            cell(ui, widths[0], |ui| {
+                                let name = RichText::new(lang::tr(&item.target.name)).strong();
+                                let check = egui::Checkbox::new(&mut on, name)
+                                    .indeterminate(item.checked && !item.keep.is_empty());
+                                changed = ui
+                                    .add_enabled(safe, check)
+                                    .on_hover_text(item.target.path.display().to_string())
+                                    .changed();
+                            });
+                            if widths[1] > 0.0 {
+                                cell(ui, widths[1], |ui| {
+                                    ui.weak(item.target.path.display().to_string());
+                                });
+                            }
+                            cell(ui, widths[2], |_| {});
+                            cell(ui, widths[3], |ui| {
+                                ui.label(RichText::new(human(item.bytes)).strong());
+                            });
+                            if changed {
+                                item.choose(on);
+                            }
+                        }
+                        Row::File(i, f) => {
+                            let item = &mut self.items[*i];
+                            let safe = item.usable();
+                            let (size, path) = (item.files[*f].0, item.files[*f].1.clone());
+                            let time = item.modified(&path);
+                            let mut on = item.checked && !item.keep.contains(&path);
+                            let name = path.file_name().unwrap_or_default().to_string_lossy();
+                            let mut changed = false;
+                            cell(ui, widths[0], |ui| {
+                                ui.add_space(16.0);
+                                let check = egui::Checkbox::new(&mut on, name.as_ref());
+                                changed = ui
+                                    .add_enabled(safe, check)
+                                    .on_hover_text(path.display().to_string())
+                                    .changed();
+                            });
+                            if widths[1] > 0.0 {
+                                let folder = folder_of(&item.target.path, &path);
+                                cell(ui, widths[1], |ui| {
+                                    ui.weak(folder);
+                                });
+                            }
+                            cell(ui, widths[2], |ui| {
+                                ui.weak(age(time));
+                            });
+                            cell(ui, widths[3], |ui| {
+                                ui.weak(human(size));
+                            });
+                            if changed {
+                                item.set_file(path, on);
+                            }
+                        }
+                        Row::More(count) => cell(ui, span, |ui| {
+                            ui.weak(tf!(
+                                "Dan {} file kecil lainnya, ikut pilihan lokasi ini.",
+                                "And {} smaller files, following this location.",
+                                count
+                            ));
+                        }),
+                        Row::Empty => cell(ui, span, |ui| {
+                            ui.weak(t(
+                                "Kosong, atau tidak bisa dibaca.",
+                                "Empty, or cannot be read.",
+                            ));
+                        }),
+                    });
+                }
+            });
+    }
+}
+
+/// Folder file, dimulai dari nama folder lokasinya.
+fn folder_of(root: &Path, file: &Path) -> String {
+    let parent = file.parent().unwrap_or(file);
+    let inside = parent.strip_prefix(root).unwrap_or(parent);
+    match root.file_name() {
+        Some(base) if inside.as_os_str().is_empty() => base.to_string_lossy().into_owned(),
+        Some(base) => Path::new(base).join(inside).display().to_string(),
+        None => parent.display().to_string(),
     }
 }
 
@@ -799,9 +988,9 @@ impl eframe::App for Window {
                         "Common junk: temporary files, browsers, and Recycle Bin.",
                     )
                 });
-                ui.weak(t("Total yang dipilih", "Selected total"));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(human(picked)).size(32.0).strong());
+                    ui.weak(t("dipilih", "selected"));
                     if busy {
                         ui.spinner();
                     } else if ui.button(t("Cek lagi", "Scan again")).clicked() {
@@ -809,7 +998,9 @@ impl eframe::App for Window {
                         self.scan(&ctx);
                     }
                 });
-                ui.label(&self.status);
+                if !self.status.is_empty() {
+                    ui.label(&self.status);
+                }
                 ui.collapsing(
                     t("Nama di laporan (opsional)", "Names on report (optional)"),
                     |ui| {
@@ -826,17 +1017,36 @@ impl eframe::App for Window {
                 if self.full {
                     self.update_row(ui, busy);
                 }
+                let compact = screen == Screen::Compact;
+                if !busy {
+                    let visible = self.visible();
+                    if !self.open.is_some_and(|o| visible.contains(&o)) {
+                        self.open = if compact { None } else { visible.first().copied() };
+                    }
+                }
                 let height = (ui.available_height() - 52.0).max(0.0);
-                egui::ScrollArea::vertical()
-                    .max_height(height)
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        ui.add_enabled_ui(!busy && !self.confirm, |ui| {
-                            for index in 0..GROUPS.len() {
-                                self.group(ui, index);
+                ui.add_enabled_ui(!busy && !self.confirm, |ui| {
+                    if compact {
+                        ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+                            match self.open {
+                                Some(index) => self.detail(ui, index, true),
+                                None => self.scroll_cards(ui, true),
+                            }
+                        });
+                        return;
+                    }
+                    let left = (ui.available_width() * 0.4).clamp(300.0, 470.0);
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui(egui::vec2(left, height), |ui| {
+                            self.scroll_cards(ui, false)
+                        });
+                        ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+                            if let Some(index) = self.open {
+                                self.detail(ui, index, false);
                             }
                         });
                     });
+                });
                 ui.horizontal(|ui| {
                     let size = egui::vec2(160.0, 36.0);
                     if self.confirm {
@@ -951,6 +1161,102 @@ mod tests {
     }
 
     #[test]
+    fn umur_file_dibagi_per_golongan() {
+        assert_eq!(Age::of(0), Age::Today);
+        assert_eq!(Age::of(1), Age::Yesterday);
+        assert_eq!(Age::of(29), Age::Days(29));
+        assert_eq!(Age::of(30), Age::Months(1));
+        assert_eq!(Age::of(364), Age::Months(12));
+        assert_eq!(Age::of(365), Age::Years(1));
+    }
+
+    #[test]
+    fn kolom_tabel_menyesuaikan_lebar() {
+        let wide = columns(800.0);
+        assert!(wide.iter().all(|w| *w > 0.0));
+        let narrow = columns(400.0);
+        assert_eq!(narrow[1], 0.0);
+        assert!(narrow[0] >= 80.0);
+    }
+
+    #[test]
+    fn folder_dimulai_dari_nama_lokasi() {
+        let root = Path::new("data").join("Temp");
+        assert_eq!(folder_of(&root, &root.join("a.tmp")), "Temp");
+        let deep = root.join("x").join("y.tmp");
+        let want = Path::new("Temp").join("x").display().to_string();
+        assert_eq!(folder_of(&root, &deep), want);
+    }
+
+    #[test]
+    fn centang_satu_file_di_lokasi_belum_dipilih() {
+        let mut item = Item {
+            target: Target {
+                level: Level::Aman,
+                name: "uji".into(),
+                path: PathBuf::from("uji"),
+                prefix: None,
+            },
+            bytes: 30,
+            checked: false,
+            files: vec![(20, "uji/a".into()), (10, "uji/b".into())],
+            keep: HashSet::new(),
+            times: HashMap::new(),
+        };
+        item.set_file("uji/a".into(), true);
+        assert_eq!(item.selected(), vec![PathBuf::from("uji/a")]);
+        item.set_file("uji/a".into(), false);
+        assert!(!item.checked);
+    }
+
+    /// Menjalankan kartu dan tabel di beberapa ukuran agar ketahuan kalau ada yang error.
+    #[test]
+    fn kartu_dan_tabel_tergambar_di_semua_ukuran() {
+        let mut window = Window::default();
+        for (name, level) in [
+            ("Chrome cache", Level::Aman),
+            ("File sementara", Level::Aman),
+            ("npm cache", Level::HatiHati),
+        ] {
+            window.items.push(Item {
+                target: Target {
+                    level,
+                    name: name.into(),
+                    path: PathBuf::from("uji").join(name),
+                    prefix: None,
+                },
+                bytes: 300,
+                checked: false,
+                files: (0..150u64)
+                    .map(|n| (n, PathBuf::from("uji").join(name).join(format!("f{n}"))))
+                    .collect(),
+                keep: HashSet::new(),
+                times: HashMap::new(),
+            });
+        }
+        let ctx = egui::Context::default();
+        for (width, height) in [(640.0, 440.0), (1100.0, 700.0), (1600.0, 900.0)] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, height),
+                )),
+                ..Default::default()
+            };
+            for _ in 0..3 {
+                let _ = ctx.run_ui(input.clone(), |ui| {
+                    window.scroll_cards(ui, width < 900.0);
+                });
+                for index in [0, 1, 2, 3] {
+                    let _ = ctx.run_ui(input.clone(), |ui| {
+                        window.detail(ui, index, width < 900.0);
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
     fn file_yang_disimpan_tidak_dihitung() {
         let mut item = Item {
             target: Target {
@@ -963,6 +1269,7 @@ mod tests {
             checked: true,
             files: vec![(20, "uji/a".into()), (10, "uji/b".into())],
             keep: HashSet::new(),
+            times: HashMap::new(),
         };
         item.keep.insert("uji/a".into());
         assert_eq!(item.picked(), 10);
