@@ -1,6 +1,8 @@
 //! Jendela baru (masih uji coba): komponen egui asli, tanpa meniru terminal.
 
+mod big;
 mod bin;
+mod history;
 mod restore;
 
 use std::collections::HashSet;
@@ -75,22 +77,30 @@ fn badge(ui: &mut egui::Ui, safe: bool) {
     );
 }
 
-/// Menu kiri. `restore` true berarti halaman "Balikin file" yang terbuka.
-fn sidebar(ui: &mut egui::Ui, restore: &mut bool) {
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Page {
+    #[default]
+    Clean,
+    Big,
+    Restore,
+    History,
+}
+
+fn sidebar(ui: &mut egui::Ui, page: &mut Page) {
     ui.label(RichText::new("◆ Massbit").color(PINK).size(20.0).strong());
     ui.add_space(20.0);
-    for (page, name) in [(false, "Bersih-bersih"), (true, "Balikin file")] {
+    for (target, name) in [
+        (Page::Clean, "Bersih-bersih"),
+        (Page::Big, "File gede"),
+        (Page::Restore, "Balikin file"),
+        (Page::History, "Riwayat"),
+    ] {
         if ui
-            .selectable_label(*restore == page, RichText::new(name).size(15.0))
+            .selectable_label(*page == target, RichText::new(name).size(15.0))
             .clicked()
         {
-            *restore = page;
+            *page = target;
         }
-        ui.add_space(6.0);
-    }
-    for name in ["File gede", "Riwayat"] {
-        ui.add_enabled(false, egui::Label::new(name))
-            .on_disabled_hover_text("Segera hadir. Untuk sekarang, buka Massbit tanpa --baru.");
         ui.add_space(6.0);
     }
 }
@@ -246,6 +256,7 @@ fn list_files(target: &Target) -> Vec<(u64, PathBuf)> {
 enum Message {
     Found(Target, u64, Vec<(u64, PathBuf)>),
     Bin(Result<Vec<bin::Entry>, String>),
+    Big(Vec<big::Entry>),
     Scanned,
     Cleaned(String),
 }
@@ -256,7 +267,10 @@ struct Window {
     receiver: Option<Receiver<Message>>,
     confirm: bool,
     status: String,
-    restore_page: bool,
+    page: Page,
+    big: Vec<big::Entry>,
+    big_confirm: bool,
+    reports: Vec<PathBuf>,
     sessions: Vec<restore::Session>,
     asking: Option<PathBuf>,
     bin: Vec<bin::Entry>,
@@ -388,7 +402,7 @@ impl Window {
                 Message::Found(target, bytes, files) => self.items.push(Item {
                     files,
                     keep: HashSet::new(),
-                    checked: target.level == Level::Aman,
+                    checked: false,
                     target,
                     bytes,
                 }),
@@ -396,10 +410,16 @@ impl Window {
                 Message::Bin(Err(error)) => {
                     self.status = format!("Recycle Bin tidak bisa dibaca: {error}");
                 }
+                Message::Big(list) => {
+                    self.status = format!("{} file besar ditemukan.", list.len());
+                    self.big = list;
+                    return;
+                }
                 Message::Scanned => return,
                 Message::Cleaned(text) => {
                     self.status = text;
                     self.sessions = restore::sessions();
+                    self.big.clear();
                     return self.scan(ctx);
                 }
             }
@@ -442,6 +462,65 @@ impl Window {
                 .body(|ui| bin::rows(ui, &mut self.bin));
         });
         ui.add_space(2.0);
+    }
+
+    fn big_view(&mut self, ui: &mut egui::Ui, busy: bool) {
+        let ctx = ui.ctx().clone();
+        ui.label(RichText::new("File gede").size(22.0).strong());
+        ui.weak("File di atas 100 MB. Yang dipilih dipindah ke Balikin file.");
+        ui.horizontal(|ui| {
+            if busy {
+                ui.spinner();
+                ui.label("Lagi nyari, bisa lama di HDD...");
+            } else if ui.button("Cari file gede").clicked() {
+                self.big_confirm = false;
+                self.background(&ctx, || Message::Big(big::scan()));
+            }
+        });
+        ui.label(&self.status);
+        let paths = big::picked(&self.big);
+        let height = (ui.available_height() - 52.0).max(0.0);
+        egui::ScrollArea::vertical()
+            .max_height(height)
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.add_enabled_ui(!busy && !self.big_confirm, |ui| {
+                    big::show(ui, &mut self.big)
+                });
+            });
+        ui.horizontal(|ui| {
+            if self.big_confirm {
+                ui.label("Ini bisa jadi file pribadi. Sudah dicek?");
+                if ui.button("Sudah, pindahkan").clicked() {
+                    self.big_confirm = false;
+                    self.background(&ctx, move || Message::Cleaned(big::quarantine(paths)));
+                }
+                if ui.button("Nggak jadi").clicked() {
+                    self.big_confirm = false;
+                }
+            } else if ui
+                .add_enabled(
+                    !busy && !paths.is_empty(),
+                    egui::Button::new(format!("Karantina {} file", paths.len())),
+                )
+                .clicked()
+            {
+                self.big_confirm = true;
+            }
+        });
+    }
+
+    /// Menjalankan pekerjaan berat di luar jendela agar tetap halus.
+    fn background(&mut self, ctx: &egui::Context, job: impl FnOnce() -> Message + Send + 'static) {
+        full::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+        let (sender, receiver) = mpsc::channel();
+        self.receiver = Some(receiver);
+        self.status = "Sebentar...".into();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let _ = sender.send(job());
+            ctx.request_repaint();
+        });
     }
 
     fn restore_view(&mut self, ui: &mut egui::Ui, busy: bool) {
@@ -577,19 +656,33 @@ impl eframe::App for Window {
             .exact_size(150.0)
             .frame(egui::Frame::new().fill(SIDE).inner_margin(14))
             .show_inside(ui, |ui| {
-                let before = self.restore_page;
-                sidebar(ui, &mut self.restore_page);
-                if before != self.restore_page && self.restore_page {
-                    self.sessions = restore::sessions();
+                let before = self.page;
+                sidebar(ui, &mut self.page);
+                if before != self.page {
+                    self.confirm = false;
+                    self.big_confirm = false;
+                    match self.page {
+                        Page::Restore => self.sessions = restore::sessions(),
+                        Page::History => self.reports = history::list(),
+                        _ => {}
+                    }
                 }
             });
         let page = egui::Frame::new().fill(BACK).inner_margin(20);
         egui::CentralPanel::default()
             .frame(page)
             .show_inside(ui, |ui| {
-                if self.restore_page {
-                    self.restore_view(ui, busy);
-                    return;
+                match self.page {
+                    Page::Restore => return self.restore_view(ui, busy),
+                    Page::Big => return self.big_view(ui, busy),
+                    Page::History => {
+                        ui.label(RichText::new("Riwayat").size(22.0).strong());
+                        egui::ScrollArea::vertical()
+                            .auto_shrink(false)
+                            .show(ui, |ui| history::show(ui, &self.reports));
+                        return;
+                    }
+                    Page::Clean => {}
                 }
                 ui.weak("Total yang dipilih");
                 ui.horizontal(|ui| {
