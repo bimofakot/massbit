@@ -1,5 +1,8 @@
 //! Jendela baru (masih uji coba): komponen egui asli, tanpa meniru terminal.
 
+mod recycle;
+mod restore;
+
 use std::collections::HashSet;
 use std::env;
 use std::path::PathBuf;
@@ -19,8 +22,11 @@ const PINK: Color32 = Color32::from_rgb(0xFF, 0x4F, 0xA3);
 const GROUPS: [(&str, &str); 4] = [
     ("Sampah browser", "Tenang, akun tetap login"),
     ("Sisa-sisa Windows", "File sementara dan bekas update"),
-    ("Recycle Bin", "Belum bisa dibersihkan dari sini"),
-    ("Sampah ngoding", "Belum bisa dibersihkan dari sini"),
+    ("Recycle Bin", "Dikarantina dulu, masih bisa dibalikin"),
+    (
+        "Sampah ngoding",
+        "Dikarantina dulu, nanti bisa diunduh ulang",
+    ),
 ];
 
 const CARD: Color32 = Color32::from_rgb(0x1A, 0x1D, 0x26);
@@ -59,7 +65,7 @@ fn badge(ui: &mut egui::Ui, safe: bool) {
     let (text, color) = if safe {
         ("Aman", Color32::from_rgb(0x3D, 0xDC, 0x97))
     } else {
-        ("Segera hadir", Color32::from_rgb(0xFF, 0xC8, 0x57))
+        ("Cek dulu", Color32::from_rgb(0xFF, 0xC8, 0x57))
     };
     ui.label(
         RichText::new(text)
@@ -69,12 +75,20 @@ fn badge(ui: &mut egui::Ui, safe: bool) {
     );
 }
 
-fn sidebar(ui: &mut egui::Ui) {
+/// Menu kiri. `restore` true berarti halaman "Balikin file" yang terbuka.
+fn sidebar(ui: &mut egui::Ui, restore: &mut bool) {
     ui.label(RichText::new("◆ Massbit").color(PINK).size(20.0).strong());
     ui.add_space(20.0);
-    let _ = ui.selectable_label(true, RichText::new("Bersih-bersih").size(15.0));
-    ui.add_space(6.0);
-    for name in ["File gede", "Balikin file", "Riwayat"] {
+    for (page, name) in [(false, "Bersih-bersih"), (true, "Balikin file")] {
+        if ui
+            .selectable_label(*restore == page, RichText::new(name).size(15.0))
+            .clicked()
+        {
+            *restore = page;
+        }
+        ui.add_space(6.0);
+    }
+    for name in ["File gede", "Riwayat"] {
         ui.add_enabled(false, egui::Label::new(name))
             .on_disabled_hover_text("Segera hadir. Untuk sekarang, buka Massbit tanpa --baru.");
         ui.add_space(6.0);
@@ -124,12 +138,38 @@ impl Item {
     }
 
     fn choose(&mut self, on: bool) {
-        self.checked = on && self.target.level == Level::Aman;
+        self.checked = on && self.usable();
         self.keep.clear();
     }
 
+    fn usable(&self) -> bool {
+        matches!(self.target.level, Level::Aman | Level::HatiHati)
+    }
+
+    /// File yang dipilih. Keterangan `$I` ikut hanya jika seluruh isinya dipilih.
+    fn selected(&self) -> Vec<PathBuf> {
+        let kept: HashSet<PathBuf> = self
+            .keep
+            .iter()
+            .filter_map(|p| recycle::info_of(p).map(|i| i.0))
+            .collect();
+        self.files
+            .iter()
+            .map(|(_, p)| p)
+            // `$I` hanya mengikuti isinya, bukan centang sendiri.
+            .filter(|p| {
+                if is_info(p) {
+                    !kept.contains(*p)
+                } else {
+                    !self.keep.contains(*p)
+                }
+            })
+            .cloned()
+            .collect()
+    }
+
     fn row(&mut self, ui: &mut egui::Ui) {
-        let safe = self.target.level == Level::Aman;
+        let safe = self.usable();
         let id = ui
             .make_persistent_id(&self.target.path)
             .with(&self.target.name);
@@ -158,12 +198,14 @@ impl Item {
             return;
         }
         let mut changed = None;
-        for (size, path) in self.files.iter().take(SHOWN) {
+        // Keterangan `$I` Recycle Bin tidak ditampilkan sebagai file tersendiri.
+        let shown: Vec<_> = self.files.iter().filter(|(_, p)| !is_info(p)).collect();
+        for (size, path) in shown.iter().take(SHOWN).map(|f| (&f.0, &f.1)) {
             let mut on = self.checked && !self.keep.contains(path);
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let name = recycle::label(path);
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(safe, egui::Checkbox::new(&mut on, name.as_ref()))
+                    .add_enabled(safe, egui::Checkbox::new(&mut on, &name))
                     .on_hover_text(path.display().to_string())
                     .changed()
                 {
@@ -174,10 +216,10 @@ impl Item {
                 });
             });
         }
-        if self.files.len() > SHOWN {
+        if shown.len() > SHOWN {
             ui.weak(format!(
                 "Dan {} file kecil lainnya, ikut pilihan lokasi ini.",
-                self.files.len() - SHOWN
+                shown.len() - SHOWN
             ));
         }
         if let Some((path, on)) = changed {
@@ -191,17 +233,30 @@ impl Item {
                 }
                 self.keep.remove(&path);
             }
-            if self.files.iter().all(|(_, p)| self.keep.contains(p)) {
+            if self
+                .files
+                .iter()
+                .all(|(_, p)| is_info(p) || self.keep.contains(p))
+            {
                 self.choose(false);
             }
         }
     }
 }
 
+/// File keterangan `$I...` di Recycle Bin.
+fn is_info(path: &std::path::Path) -> bool {
+    path.components().any(|c| c.as_os_str() == "$Recycle.Bin")
+        && recycle::info_of(path).is_none()
+        && path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("$I"))
+}
+
 /// Daftar file di sebuah lokasi, mengikuti aturan awalan nama yang sama dengan pembersih.
 fn list_files(target: &Target) -> Vec<(u64, PathBuf)> {
     let mut walk = full::Walk::default();
-    if target.level == Level::Aman {
+    if matches!(target.level, Level::Aman | Level::HatiHati) {
         full::walk(&target.path, &mut walk);
     }
     if let Some(prefix) = target.prefix {
@@ -210,6 +265,7 @@ fn list_files(target: &Target) -> Vec<(u64, PathBuf)> {
             path.parent() == Some(target.path.as_path()) && name.starts_with(prefix)
         });
     }
+    walk.files.retain(|(_, p)| !p.ends_with("desktop.ini"));
     walk.files.sort_by_key(|f| std::cmp::Reverse(f.0));
     walk.files
 }
@@ -226,6 +282,9 @@ struct Window {
     receiver: Option<Receiver<Message>>,
     confirm: bool,
     status: String,
+    restore_page: bool,
+    sessions: Vec<restore::Session>,
+    asking: Option<PathBuf>,
 }
 
 fn group_of(name: &str) -> usize {
@@ -272,11 +331,11 @@ impl Window {
     }
 
     fn clean(&mut self, ctx: &egui::Context) {
-        let targets: Vec<(Target, HashSet<PathBuf>)> = self
+        let targets: Vec<(Target, HashSet<PathBuf>, Vec<PathBuf>)> = self
             .items
             .iter()
             .filter(|i| i.checked)
-            .map(|i| (i.target.clone(), i.keep.clone()))
+            .map(|i| (i.target.clone(), i.keep.clone(), i.selected()))
             .collect();
         let (sender, receiver) = mpsc::channel();
         self.receiver = Some(receiver);
@@ -285,13 +344,27 @@ impl Window {
         thread::spawn(move || {
             let free_before = report::free_space();
             let mut freed = 0;
+            let stamp = report::now().1;
+            let mut held = 0;
             let rows = targets
                 .iter()
-                .map(|(t, keep)| {
-                    let out =
-                        clean::delete_safe_except(t, t.name.starts_with("File sementara"), keep);
-                    freed += out.bytes;
-                    (t.name.clone(), out.files, out.bytes, out.skipped)
+                .map(|(t, keep, selected)| {
+                    if t.level == Level::Aman {
+                        let recent = t.name.starts_with("File sementara");
+                        let out = clean::delete_safe_except(t, recent, keep);
+                        freed += out.bytes;
+                        return (t.name.clone(), out.files, out.bytes, out.skipped);
+                    }
+                    // Hati-hati: dipindah ke karantina di drive yang sama.
+                    let session = clean::drive_root(&t.path).join(clean::FOLDER).join(&stamp);
+                    let name = format!("{} (karantina)", t.name);
+                    match clean::quarantine_many(selected, &session) {
+                        Ok(out) => {
+                            held += out.bytes;
+                            (name, out.files, out.bytes, out.skipped)
+                        }
+                        Err(_) => (name, 0, 0, selected.len() as u64),
+                    }
                 })
                 .collect();
             let report = Report {
@@ -302,7 +375,11 @@ impl Window {
                 free_after: report::free_space(),
             };
             let text = match report.save() {
-                Ok(_) => format!("Beres! Lega {}. Laporan sudah disimpan.", human(freed)),
+                Ok(_) => format!(
+                    "Beres! Lega {}, {} masuk Balikin file. Laporan disimpan.",
+                    human(freed),
+                    human(held)
+                ),
                 Err(error) => format!("Lega {}, tapi laporan gagal: {error}", human(freed)),
             };
             let _ = sender.send(Message::Cleaned(text));
@@ -326,11 +403,59 @@ impl Window {
                 Message::Scanned => return,
                 Message::Cleaned(text) => {
                     self.status = text;
+                    self.sessions = restore::sessions();
                     return self.scan(ctx);
                 }
             }
         }
         self.receiver = Some(receiver);
+    }
+
+    fn restore_view(&mut self, ui: &mut egui::Ui, busy: bool) {
+        ui.label(RichText::new("Balikin file").size(22.0).strong());
+        ui.weak("Ruang baru benar-benar lega setelah dihapus permanen.");
+        if busy {
+            ui.spinner();
+        }
+        ui.label(&self.status);
+        let action = egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    restore::show(ui, &self.sessions, &mut self.asking)
+                })
+                .inner
+            })
+            .inner;
+        if let Some(action) = action {
+            self.run(action, ui.ctx());
+        }
+    }
+
+    fn run(&mut self, action: restore::Action, ctx: &egui::Context) {
+        let (sender, receiver) = mpsc::channel();
+        self.receiver = Some(receiver);
+        self.status = "Sebentar...".into();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let text = match action {
+                restore::Action::Restore(path) => match clean::restore(&path) {
+                    Ok(out) => {
+                        if out.skipped == 0 {
+                            let _ = clean::purge(&path);
+                        }
+                        format!("{} file balik, {} dilewati.", out.files, out.skipped)
+                    }
+                    Err(error) => format!("Gagal balikin: {error}"),
+                },
+                restore::Action::Purge(path) => match clean::purge(&path) {
+                    Ok(()) => "Sudah dihapus permanen.".into(),
+                    Err(error) => format!("Gagal hapus: {error}"),
+                },
+            };
+            let _ = sender.send(Message::Cleaned(text));
+            ctx.request_repaint();
+        });
     }
 
     fn group(&mut self, ui: &mut egui::Ui, index: usize) {
@@ -341,7 +466,8 @@ impl Window {
                 .filter(|i| group_of(&i.target.name) == index)
         };
         let total: u64 = mine().map(|i| i.bytes).sum();
-        let usable = mine().filter(|i| i.target.level == Level::Aman).count();
+        let usable = mine().filter(|i| i.usable()).count();
+        let safe = mine().all(|i| i.target.level == Level::Aman);
         let picked = mine().filter(|i| i.checked).count();
         if mine().count() == 0 {
             return;
@@ -378,7 +504,7 @@ impl Window {
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(title).size(15.0).strong());
-                            badge(ui, usable > 0);
+                            badge(ui, safe);
                         });
                         ui.weak(note);
                     });
@@ -414,12 +540,22 @@ impl eframe::App for Window {
             .resizable(false)
             .exact_size(150.0)
             .frame(egui::Frame::new().fill(SIDE).inner_margin(14))
-            .show_inside(ui, sidebar);
+            .show_inside(ui, |ui| {
+                let before = self.restore_page;
+                sidebar(ui, &mut self.restore_page);
+                if before != self.restore_page && self.restore_page {
+                    self.sessions = restore::sessions();
+                }
+            });
         let page = egui::Frame::new().fill(BACK).inner_margin(20);
         egui::CentralPanel::default()
             .frame(page)
             .show_inside(ui, |ui| {
-                ui.weak("Bisa lega sampai");
+                if self.restore_page {
+                    self.restore_view(ui, busy);
+                    return;
+                }
+                ui.weak("Total yang dipilih");
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(human(picked)).size(32.0).strong());
                     if busy {
@@ -444,7 +580,7 @@ impl eframe::App for Window {
                 ui.horizontal(|ui| {
                     let size = egui::vec2(160.0, 36.0);
                     if self.confirm {
-                        ui.label("Yakin? File ini dihapus permanen.");
+                        ui.label("Yakin? Yang \"Aman\" dihapus, \"Cek dulu\" dikarantina.");
                         let yes = egui::Button::new("Yakin, sikat").fill(PINK).min_size(size);
                         if ui.add(yes).clicked() {
                             self.confirm = false;
@@ -528,5 +664,27 @@ mod tests {
         assert_eq!(out.files, 1);
         assert!(kept.exists() && !gone.exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn info_recycle_bin_mengikuti_isinya() {
+        let file = |n: &str| PathBuf::from("x/$Recycle.Bin/s").join(n);
+        let files: Vec<_> = ["$RA", "$IA", "$RB", "$IB"]
+            .iter()
+            .map(|n| (1, file(n)))
+            .collect();
+        let item = Item {
+            target: Target {
+                level: Level::HatiHati,
+                name: "uji".into(),
+                path: "x".into(),
+                prefix: None,
+            },
+            bytes: 4,
+            checked: true,
+            keep: HashSet::from([file("$IA"), file("$RB"), file("$IB")]),
+            files,
+        };
+        assert_eq!(item.selected(), vec![file("$RA"), file("$IA")]);
     }
 }

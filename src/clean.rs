@@ -119,6 +119,52 @@ pub fn quarantine(path: &Path, session: &Path) -> io::Result<u64> {
     Ok(size)
 }
 
+/// Mengarantina banyak file sekaligus. Semua asal file dicatat dulu, baru dipindahkan.
+pub fn quarantine_many(paths: &[PathBuf], session: &Path) -> io::Result<Outcome> {
+    let mut out = Outcome::default();
+    fs::create_dir_all(session)?;
+    fs::write(session.join("BACA-SAYA.txt"), GUIDE)?;
+    let mut manifest = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(session.join(MANIFEST))?;
+    let mut moves = Vec::new();
+    let mut number = 0;
+    for path in paths {
+        let Ok(full_path) = check(path) else {
+            out.skipped += 1;
+            continue;
+        };
+        let size = fs::metadata(&full_path)?.len();
+        let (Some(original), Some(name)) = (
+            full_path.to_str(),
+            full_path.file_name().and_then(|n| n.to_str()),
+        ) else {
+            out.skipped += 1;
+            continue;
+        };
+        let stored = loop {
+            number += 1;
+            let stored = format!("{number}_{name}");
+            if !session.join(&stored).exists() {
+                break stored;
+            }
+        };
+        writeln!(manifest, "{stored}\t{original}\t{size}")?;
+        moves.push((full_path, session.join(stored), size));
+    }
+    manifest.sync_all()?;
+    for (from, to, size) in moves {
+        if fs::rename(from, to).is_ok() {
+            out.files += 1;
+            out.bytes += size;
+        } else {
+            out.skipped += 1;
+        }
+    }
+    Ok(out)
+}
+
 /// Mengembalikan isi sesi. File yang sudah ada di lokasi asal tidak ditimpa.
 pub fn restore(session: &Path) -> io::Result<Outcome> {
     let mut out = Outcome::default();
@@ -190,6 +236,21 @@ mod tests {
 
         assert!(purge(&root).is_err());
         purge(&session).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn karantina_banyak_file_bisa_dipulihkan() {
+        let root = temp("banyak");
+        let files = [root.join("a.txt"), root.join("b.txt")];
+        for file in &files {
+            fs::write(file, "isi").unwrap();
+        }
+        let session = root.join(FOLDER).join("sesi");
+        assert_eq!(quarantine_many(&files, &session).unwrap().files, 2);
+        assert!(files.iter().all(|f| !f.exists()));
+        assert_eq!(restore(&session).unwrap().files, 2);
+        assert!(files.iter().all(|f| f.exists()));
         fs::remove_dir_all(root).unwrap();
     }
 
